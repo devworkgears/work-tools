@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import unittest
 from decimal import Decimal
+from unittest import mock
 from pathlib import Path
 
 import example_settings  # noqa: F401
@@ -84,26 +85,38 @@ class Inputs(FixCase):
 class UnknownParts(FixCase):
     """構成変更で打った、部品表にも仮品番にも無い品番は、聞いてから仮品番に足して受け付ける。"""
 
-    def test_unknown_codes_become_blank_temps_only_when_asked(self) -> None:
+    def test_unknown_codes_become_marked_blank_temps_only_when_asked(self) -> None:
         self.open(SIMPLE, ["X"])
-        # 聞く前（check）は足さない。全角と半角で同じになる品番は1つ、部品表にある品番は出さない
-        self.assertEqual(self.store.add_temps(self.number, ["ＮＥＷ２", "NEW2", "OLD", "S"], check=True), ["ＮＥＷ２"])
+        # 聞く前（check）は足さない。部品表にある品番は出さず、仮品番の品番は末尾に X を付けた物
+        self.assertEqual(self.store.add_temps(self.number, ["ＮＥＷ２", "OLD", "S"], check=True),
+                         [{"code": "ＮＥＷ２", "temp": "NEW2X", "fresh": True}])
         self.assertEqual(self.store.workspace(self.number).temps, [])
         with self.assertRaisesRegex(ValueError, "部品表にも仮品番にもありません"):
             self.store.apply_replace(self.number, "A", "OLD", "NEW2")
-        # 足すと、名称と材料費の空いた仮品番が後ろに並び、そのまま置き換えに使える（材料費が空なので計算は不完全）
+        # 足すと、名称と材料費の空いた仮品番が後ろに並び、その品番で置き換えられる（材料費が空なので計算は不完全）
         self.store.save_temps(self.number, [{"code": "T1", "name": "先の仮品番", "material": "5"}])
-        self.assertEqual(self.store.add_temps(self.number, ["ＮＥＷ２"]), ["ＮＥＷ２"])
+        self.store.add_temps(self.number, ["ＮＥＷ２", "NEW2"])  # 全角と半角で同じになる品番は、仮品番1つ
         temps = self.store.workspace(self.number).temps
-        self.assertEqual([(t.code, t.name, t.material, t.base) for t in temps], [("T1", "先の仮品番", Decimal(5), None), ("NEW2", "", None, None)])
-        self.assertEqual(self.store.add_temps(self.number, ["NEW2", "T1"]), [])
-        self.store.apply_replace(self.number, "A", "OLD", "NEW2")
-        self.assertEqual(self.changes(), {("X", "1", "OLD"): ("NEW2", "2")})
+        self.assertEqual([(t.code, t.name, t.material, t.base) for t in temps], [("T1", "先の仮品番", Decimal(5), None), ("NEW2X", "", None, None)])
+        # もう一度同じ品番を打つと、聞かずに同じ仮品番を使う。末尾がもう X の品番には、もう1つ付けない。仮品番そのものは出さない
+        self.assertEqual(self.store.add_temps(self.number, ["NEW2", "NEW5X", "NEW2X", "T1"], check=True),
+                         [{"code": "NEW2", "temp": "NEW2X", "fresh": False}, {"code": "NEW5X", "temp": "NEW5X", "fresh": True}])
+        self.store.apply_replace(self.number, "A", "OLD", "NEW2X")
+        self.assertEqual(self.changes(), {("X", "1", "OLD"): ("NEW2X", "2")})
         self.assertTrue(self.material()["incomplete"]["A"])
         # 材料費を打てば、計算に入る
-        self.store.save_temps(self.number, [{"code": t.code, "name": t.name, "material": "130" if t.code == "NEW2" else t.material} for t in temps])
+        self.store.save_temps(self.number, [{"code": t.code, "name": t.name, "material": "130" if t.code == "NEW2X" else t.material} for t in temps])
         row = self.material()
         self.assertEqual((row["plans"]["A"] - row["now"], row["incomplete"]["A"]), (Decimal(60), False))
+
+    def test_the_mark_can_be_turned_off_and_never_takes_a_registered_code(self) -> None:
+        self.open(SIMPLE, ["X"])
+        with mock.patch("bomcost.study.TEMP_MARK", ""):
+            self.assertEqual(self.store.add_temps(self.number, ["NEW2"]), [{"code": "NEW2", "temp": "NEW2", "fresh": True}])
+        self.assertEqual([t.code for t in self.store.workspace(self.number).temps], ["NEW2"])
+        # 印を付けた品番が部品表の本物の品番と重なる時は、仮品番にしない
+        with mock.patch("bomcost.study.TEMP_MARK", "DD"), self.assertRaisesRegex(ValueError, "ADD は部品表にある品番"):
+            self.store.add_temps(self.number, ["A"])
 
 
 class ApiShapes(unittest.TestCase):
@@ -124,11 +137,12 @@ class ApiShapes(unittest.TestCase):
 
     def test_unknown_codes_are_checked_then_added_as_temps(self) -> None:
         add = lambda body: self.api.handle("POST", "/api/v2/temp-items/add", self.q, json.dumps(body).encode()).json()  # noqa: E731
-        self.assertEqual(add({"codes": ["NEW9", "OLD"], "check": True}), {"unknown": ["NEW9"]})
+        found = [{"code": "NEW9", "temp": "NEW9X", "fresh": True}]
+        self.assertEqual(add({"codes": ["NEW9", "OLD"], "check": True}), {"unknown": found})
         self.assertEqual(self.api.handle("GET", "/api/v2/temp-items", self.q).json()["rows"], [])
-        self.assertEqual(add({"codes": ["NEW9"]}), {"unknown": ["NEW9"]})
-        self.assertEqual([r["code"] for r in self.api.handle("GET", "/api/v2/temp-items", self.q).json()["rows"]], ["NEW9"])
-        self.assertEqual(self.status("POST", "/api/v2/replace/apply", {"old": "OLD", "new": "NEW9"}), (200, ""))
+        self.assertEqual(add({"codes": ["NEW9"]}), {"unknown": found})
+        self.assertEqual([r["code"] for r in self.api.handle("GET", "/api/v2/temp-items", self.q).json()["rows"]], ["NEW9X"])
+        self.assertEqual(self.status("POST", "/api/v2/replace/apply", {"old": "OLD", "new": "NEW9X"}), (200, ""))
 
     def test_n_bad_shapes_and_huge_numbers_are_400_and_not_saved(self) -> None:
         for method, path, body in (

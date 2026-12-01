@@ -738,7 +738,8 @@ class StudyApi:
         return self.temp_items({"number": _number(params)})
 
     def add_temp_items(self, params: dict[str, str], body: dict[str, Any]) -> "Response":
-        """codes のうち部品表にも仮品番にも無い品番（unknown）を、仮品番に足す。check: true は足さずに unknown を返すだけ。"""
+        """codes のうち部品表にも仮品番にも無い品番を、末尾に印を付けた仮品番に足す。unknown は品番ごとの
+        code（打った表記）・temp（使う仮品番）・fresh（新しく足すか）。check: true は足さずに返すだけ。"""
         unknown = self.store.add_temps(_number(params), _list(body, "codes"), check=body.get("check") is True)
         return self._json({"unknown": unknown})
 

@@ -1,18 +1,28 @@
 "use strict";
 // ⑧ 構成変更（⑤⑧ の共通の部品は structure.js）
 
-// 打った品番のうち部品表にも仮品番にも無い物を、まとめて1回聞いてから仮品番に足す（名称と材料費は⑨で後から打つ）。
-// やめた時は、足さなかった品番（打ったままの表記）を返す。打ち間違いは、ここで並んだ品番を見て気づく
+// ⑧で部品表に無い品番を打った時、聞いて仮品番に足すか。false なら足さずに送る（サーバが「先に仮品番で取って」と断る）
+const ADD_UNKNOWN = true;
+
+// 打った品番のうち部品表にも仮品番にも無い物を、まとめて1回聞いてから仮品番に足す（末尾の印はサーバが付ける。名称と材料費は⑨で後から打つ）。
+// 返すのは map（打った品番 → 使う仮品番）と refused（やめた品番）。打ち間違いは、ここで並んだ品番を見て気づく
 async function takeUnknown(codes) {
+  const map = new Map();
   const list = [...new Set(codes.filter(Boolean))];
-  if (!list.length) return new Set();
+  if (!ADD_UNKNOWN || !list.length) return { map, refused: new Set() };
   const { unknown } = await api("POST", "/api/v2/temp-items/add", q(), { codes: list, check: true });
-  if (!unknown.length) return new Set();
-  if (!confirm(`部品表に無い品番です: ${unknown.join("・")}\n仮品番に足して使いますか？（名称と材料費は、仮品番の画面で後から打てます）`)) return new Set(unknown);
-  await api("POST", "/api/v2/temp-items/add", q(), { codes: unknown });
+  for (const u of unknown) if (!u.fresh) map.set(u.code, u.temp); // 同じ仮品番がもうあれば、聞かずにそれを使う
+  const fresh = unknown.filter((u) => u.fresh);
+  if (!fresh.length) return { map, refused: new Set() };
+  const shown = fresh.map((u) => (u.code === u.temp ? u.code : `${u.code} → ${u.temp}`)).join("\n");
+  if (!confirm(`部品表に無い品番です。仮品番にして使いますか？（名称と材料費は、仮品番の画面で後から打てます）\n${shown}`)) {
+    return { map, refused: new Set(fresh.map((u) => u.code)) };
+  }
+  await api("POST", "/api/v2/temp-items/add", q(), { codes: fresh.map((u) => u.code) });
+  for (const u of fresh) map.set(u.code, u.temp);
   items.clear(); // 未登録と覚えた品番を引き直す
   tell("saved");
-  return new Set();
+  return { map, refused: new Set() };
 }
 
 // ⑧ 品番と数量を、その欄で打ち替える。品番は行に出ている親の全部に、数量は親ごとに効く。空にすると現行に戻る。
@@ -319,23 +329,27 @@ async function rewriteScreen(main, cur, key = 8) {
     await lookup([...typed.values(), ...ready.map((x) => x.part)]);
     // 流用した仮品番に、登録の無い品番を打った時は、その仮品番の品番を替える（仮品番を足さない）
     const renaming = new Set([...typed].filter(([row, text]) => text && me.data.bases[row.part] && items.get(text) && !items.get(text).registered).map(([row]) => row));
-    let refused = new Set();
+    let got = { map: new Map(), refused: new Set() };
     try {
-      refused = await takeUnknown([...[...typed].filter(([row]) => !renaming.has(row)).map(([, text]) => text), ...ready.map((x) => x.part)]);
+      got = await takeUnknown([...[...typed].filter(([row]) => !renaming.has(row)).map(([, text]) => text), ...ready.map((x) => x.part)]);
     } catch (e) {
       fail(e);
     }
-    // 足さなかった品番は送らない（その行は品番も一緒に打った数量も戻り、足しかけの行は打ち直すまで残す）
+    // 足さなかった品番は送らない（その行は品番も一緒に打った数量も戻り、足しかけの行は打ち直すまで残す）。足した品番は仮品番の品番で送る
     for (const [row, text] of [...typed]) {
-      if (renaming.has(row) || !refused.has(text)) continue;
-      typed.delete(row);
-      counts.delete(row);
+      if (renaming.has(row)) continue;
+      if (got.refused.has(text)) {
+        typed.delete(row);
+        counts.delete(row);
+      } else if (got.map.has(text)) typed.set(row, got.map.get(text));
     }
-    for (const x of ready.filter((x) => refused.has(x.part))) {
-      x.d.refused = true;
-      x.d.sending = false;
+    for (const x of ready) {
+      if (got.refused.has(x.part)) {
+        x.d.refused = true;
+        x.d.sending = false;
+      } else if (got.map.has(x.part)) x.part = got.map.get(x.part);
     }
-    ready = ready.filter((x) => !refused.has(x.part));
+    ready = ready.filter((x) => !got.refused.has(x.part));
     const body = { back: [], quantity: [], replace: [], add: [], inside: [] };
     const renames = [];
     // 親が製品なら直下の箇所、組立品なら組立品の中の箇所として送る。1つの箇所の品番と数量は1つにまとめる
@@ -538,11 +552,13 @@ async function rewriteScreen(main, cur, key = 8) {
     });
     const replace = async () => {
       const picked = chosen();
-      const to = clean(next.value);
-      const top = picked.flatMap((g) => g.top.map((t) => ({ ...t, new: to })));
-      const inner = picked.flatMap((g) => g.inner.map((x) => ({ ...x, new: to })));
       await later(async () => {
-        if ((await takeUnknown([to])).size) return done("やめました");
+        const typed = clean(next.value);
+        const got = await takeUnknown([typed]);
+        if (got.refused.size) return done("やめました");
+        const to = got.map.get(typed) ?? typed; // 仮品番に足した時は、仮品番の品番で替える
+        const top = picked.flatMap((g) => g.top.map((t) => ({ ...t, new: to })));
+        const inner = picked.flatMap((g) => g.inner.map((x) => ({ ...x, new: to })));
         if (range.value !== "deep") {
           const body = me.child ? { inside: top } : { replace: top };
           if (await work("変更しています", () => send("/api/v2/structure", body, `${top.length} 箇所を ${to} に替えました`)) === false) return;

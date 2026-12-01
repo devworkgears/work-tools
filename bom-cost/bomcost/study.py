@@ -148,6 +148,9 @@ ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec",
 Attributes = dict[str, dict[str, str]]  # 品番 → 属性の名前 → 値（無い列は空文字）
 
 KEEP = object()  # 渡されなかった印（None と分ける）
+# ⑧で打った部品表に無い品番を仮品番にする時、末尾に付ける印（採番の品番と重ならないように。組立品の中の -K1 とは別）。
+# 空にすれば、打ったままの品番を仮品番にする
+TEMP_MARK = "X"
 
 NOT_TARGET = "対象品番に無い"
 NO_PLACE = "箇所が無い"
@@ -1604,17 +1607,26 @@ class StudyStore:
         for c in merged.values():
             self._insert(sid, c.plan, c.product, c.slot, c.parent)
 
-    def add_temps(self, number: str, codes: Sequence[Any], *, check: bool = False) -> list[str]:
-        """部品表にも仮品番にも無い品番を、名称と材料費の空いた仮品番として後ろに足す（構成変更で打った品番を、聞いてから受け付ける）。
+    def add_temps(self, number: str, codes: Sequence[Any], *, check: bool = False) -> list[dict[str, Any]]:
+        """部品表にも仮品番にも無い品番を、末尾に TEMP_MARK を付けた仮品番（名称と材料費は空）として後ろに足す
+        （構成変更で打った品番を、聞いてから受け付ける）。
 
-        返すのは、無かった品番の打ったままの表記（全角を半角にそろえて同じになる物は1つ）。check なら足さずに返すだけ。
+        返すのは、無かった品番ごとに code（打ったままの表記）・temp（使う仮品番）・fresh（新しく足す仮品番か。
+        同じ印付きの仮品番がもうあれば偽で、それを使う）。check なら足さずに返すだけ。
         """
         ws = self.workspace(number)
-        fresh: dict[str, str] = {}  # そろえた品番 → 打ったままの表記
+        temps = {t.code for t in ws.temps}
+        found: dict[str, dict[str, Any]] = {}  # 打ったままの表記 → 行
         for value in codes:
+            typed = str(value).strip()
             code = known_code(value, ws.bom.items)
-            if code not in ws.bom.items and code not in fresh:
-                fresh[code] = str(value).strip()
+            if code in ws.bom.items or typed in found:
+                continue
+            temp = code if not TEMP_MARK or code.endswith(TEMP_MARK) else code + TEMP_MARK
+            if temp in ws.bom.items and temp not in temps:
+                raise ValueError(f"{temp} は部品表にある品番なので、{typed} を仮品番にできません")
+            found[typed] = {"code": typed, "temp": temp, "fresh": temp not in temps}
+        fresh = list(dict.fromkeys(r["temp"] for r in found.values() if r["fresh"]))
         if fresh and not check:
             sid = self.study_id(number)
             with self._conn:
@@ -1623,7 +1635,7 @@ class StudyStore:
                     "INSERT INTO v2_temp_item (study_id, position, code, name, material, base, specification) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [(sid, start + i, code, "", None, None, "") for i, code in enumerate(fresh)])
                 self._touch(sid)
-        return list(fresh.values())
+        return list(found.values())
 
     def rename_temp(self, number: str, code: Any, new: Any) -> None:
         """仮品番の品番を替える。"""
