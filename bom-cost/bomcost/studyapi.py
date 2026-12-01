@@ -74,6 +74,19 @@ ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")  # Excel に書けない制
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples_v2"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 IMPACT_HEADS = (Head.MATERIAL, Head.MANUFACTURING)  # 年間の影響を出す費目（⑦の画面と同じ）
+OWN_FILL = "FFF4D6"  # 変えたセルの色（画面の --own と同じ）
+BAD_FILL = "FDECEA"  # 要確認のセルの色（画面の --warn-bg と同じ）
+
+
+class SheetStyle(NamedTuple):
+    """Excel のシートの見た目。marks は (行, 列)（見出しを除いて 0 から）→ (色, メモ)、freeze は固定するセル。"""
+
+    marks: dict[tuple[int, int], tuple[str, str | None]] = {}
+    freeze: str = "A2"
+
+
+# Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
+Sheet = tuple[str, list[str], list[list[Any]]] | tuple[str, list[str], list[list[Any]], SheetStyle]
 
 
 def _s(value: Decimal | None) -> str | None:
@@ -832,13 +845,16 @@ class StudyApi:
         heading = [["検討", None, "検討番号", ws.number, None], ["検討", None, "版", "仮" if ws.version is None else ws.version, None],
                    ["検討", None, "題目", ws.header.get("title"), None], ["検討", None, "担当", ws.header.get("owner"), None],
                    ["検討", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None]]
-        sheets: list[tuple[str, list[str], list[list[Any]]]] = [
+        grid_head, grid = _rewrite_grid(ws, plan)
+        sheets: list[Sheet] = [
             ("金額（横持ち）", ["対象品番", "名称", "年間台数", "", *(h.value for h in HEADS.values()), "不完全"], across),
             ("金額（縦持ち）", ["対象品番", "名称", "費目", "現行", "変更後", "1台あたりの増減", "増減（％）", "年間台数", "年間の影響", "不完全"],
              money),
             ("構成の変更", ["変更", "元品番", "元の名称", "新品番", "新の名称", "数量", "製品の数", "製品", "要確認"],
              [[s["kind"], s["old"], s["old_name"], s["new"], s["new_name"], s["quantity"], len(s["products"]),
                "・".join(s["products"]), "・".join(s["problems"])] for s in summarize_changes(changes)]),
+            ("構成変更（変えた行）", grid_head, *_grid_sheet([g for g in grid if g.moved])),
+            ("構成変更（全部）", grid_head, *_grid_sheet(grid)),
             ("計算条件", ["種類", "対象", "項目", "値", "備考"], heading + self._condition_rows(ws, plan)),
         ]
         inner = [[t.code, t.name, t.base, s["kind"], s["old"], s["old_name"], s["new"], s["new_name"], *split_balloon(d["balloon"]),
@@ -936,12 +952,17 @@ class StudyApi:
                      for k, v in r["heads"].items() if v["after"] is not None]
         return rows
 
-    def _xlsx(self, name: str, sheets: list[tuple[str, list[str], list[list[Any]]]]) -> "Response":
+    def _xlsx(self, name: str, sheets: list[Sheet]) -> "Response":
         from .api import Response
 
-        wb = load_openpyxl().Workbook()
+        openpyxl = load_openpyxl()
+        from openpyxl.comments import Comment
+        from openpyxl.styles import Alignment, PatternFill
+
+        wb = openpyxl.Workbook()
         wb.remove(wb.active)
-        for title, header, rows in sheets:
+        for title, header, rows, *style in sheets:
+            look = style[0] if style else SheetStyle()
             sheet = wb.create_sheet(title)
             for at, values in enumerate((header, *rows), 1):
                 values = [ILLEGAL.sub("", v) if isinstance(v, str) else v for v in values]
@@ -950,7 +971,15 @@ class StudyApi:
                 for col, v in enumerate(values, 1):
                     if isinstance(v, str):
                         sheet.cell(row=at, column=col).data_type = "s"
-            sheet.freeze_panes = "A2"
+            for col, v in enumerate(header, 1):
+                if "\n" in v:  # 2段の見出しは折り返して見せる
+                    sheet.cell(row=1, column=col).alignment = Alignment(wrap_text=True, vertical="top")
+            for (row, col), (color, note) in look.marks.items():
+                cell = sheet.cell(row=row + 2, column=col + 1)
+                cell.fill = PatternFill("solid", fgColor=color)
+                if note:
+                    cell.comment = Comment(ILLEGAL.sub("", note), "")
+            sheet.freeze_panes = look.freeze
         data = save_workbook(wb, {"金額（横持ち）": [1, 4], "金額（縦持ち）": [3], "計算条件": [1, 3]})
         return Response(200, data, XLSX_TYPE,
                         {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
@@ -964,6 +993,79 @@ def _percent(diff: Decimal | None, now: Decimal | None) -> Decimal | None:
 
 def _num(text: str | None) -> Decimal | None:
     return None if text is None else Decimal(text)
+
+
+class GridRow(NamedTuple):
+    """⑧ 構成変更の画面の形の行1つ。marks は列（0 から）→ (色, メモ)、moved は変えた箇所があるか（画面の「変更行のみ」と同じ）。"""
+
+    values: list[Any]
+    marks: dict[int, tuple[str, str | None]]
+    moved: bool
+
+
+GRID_LEFT = ["風船", "サブ番号", "品番", "名称", "仕様", "状態"]
+
+
+def _rewrite_grid(ws: Workspace, plan: str) -> tuple[list[str], list[GridRow]]:
+    """⑧ 構成変更の画面と同じ形の表: 対象品番のうちバリエーションでない製品を横に並べ、その直下の1階層を出す。
+
+    行の組み方と並びは画面と同じ（風船番号と変えた後の品番ごと。同じ製品の同じ箇所に同じ品番が2つあれば行を分け、
+    現行の品番が無くなった箇所も出す）。セルは変えた後の数量で、変えたセルには色と、現行の値のメモを付ける。
+    """
+    variations = variation_bases(ws)
+    products = [p for p in ws.targets if p not in variations]
+    found = structure(ws, plan, products)
+    items = ws.bom.items
+    grouped: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for rank, product in enumerate(products):
+        seen: Counter[tuple[Any, ...]] = Counter()
+        for s in sorted(found.direct.get(product, []), key=lambda s: s.now != s.part):  # 変えていない箇所を先に数える
+            place = (s.balloon, s.part, s.lost)
+            row = grouped.setdefault((*place, seen[place]), {"balloon": s.balloon, "part": s.part, "now": s.now, "lost": s.lost,
+                                                             "rank": rank, "cells": {}})
+            seen[place] += 1
+            row["cells"][product] = s
+    # 風船番号の順。同じ風船番号の中は先に出てくる製品の順、風船番号の無い行は最後に現行の品番の順
+    order = sorted(grouped.values(), key=lambda r: (
+        _balloon_order(r["balloon"]),
+        (r["rank"], 0, "") if r["balloon"] is not None else _number_order(r["part"] if r["now"] is None else r["now"]),
+        r["part"]))
+    head = [*GRID_LEFT, *(f"{p}\n{items[p].name if p in items else '未登録'}" for p in products)]
+    out: list[GridRow] = []
+    for r in order:
+        part, cells = r["part"], r["cells"]
+        item = items.get(part)
+        marks: dict[int, tuple[str, str | None]] = {}
+        state = None if item is None else "仮" if part in ws.temp_merged else item.lifecycle
+        values: list[Any] = [*split_balloon(r["balloon"]), part, item.name if item else "未登録", item.specification if item else None, state]
+        if item is None:
+            marks[3] = (BAD_FILL, None)
+        if r["lost"]:
+            marks[2] = (BAD_FILL, "現行の品番が部品表に無くなった")
+        elif was := list(dict.fromkeys(s.now for s in cells.values() if s.now != s.part)):
+            marks[2] = (OWN_FILL, "現行には無い" if was == [None] else "現行 " + "・".join("無し" if w is None else w for w in was))
+        moved = False
+        for col, product in enumerate(products, len(GRID_LEFT)):
+            s = cells.get(product)
+            values.append(None if s is None else s.quantity)
+            if s is None:
+                continue
+            changed = s.before != s.quantity
+            moved = moved or changed or s.now != s.part
+            if r["lost"]:
+                marks[col] = (BAD_FILL, None)
+            elif (product, s.balloon, s.now, s.part) in found.bad:
+                marks[col] = (BAD_FILL, "要確認（変更一覧）")
+            elif changed:
+                marks[col] = (OWN_FILL, "現行には無い" if s.before is None else f"現行 {s.before.normalize():f}")
+        out.append(GridRow(values, marks, moved))
+    return head, out
+
+
+def _grid_sheet(rows: list[GridRow]) -> tuple[list[list[Any]], SheetStyle]:
+    """構成変更の形の行を、シートの行と見た目に。製品の列より左（風船〜状態）と見出しを固定する。"""
+    marks = {(at, col): mark for at, row in enumerate(rows) for col, mark in row.marks.items()}
+    return [row.values for row in rows], SheetStyle(marks, f"{chr(ord('A') + len(GRID_LEFT))}2")
 
 
 def _change_row(ws: Workspace, c: Checked) -> dict[str, Any]:

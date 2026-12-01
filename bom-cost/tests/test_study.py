@@ -776,7 +776,7 @@ class StudyApiFlow(unittest.TestCase):
         excel = self.api.handle("GET", "/api/v2/export/study", q)
         self.assertEqual(excel.status, 200)
         book = load_openpyxl().load_workbook(io.BytesIO(excel.body))
-        self.assertEqual(book.sheetnames, ["金額（横持ち）", "金額（縦持ち）", "構成の変更", "計算条件"])
+        self.assertEqual(book.sheetnames, ["金額（横持ち）", "金額（縦持ち）", "構成の変更", "構成変更（変えた行）", "構成変更（全部）", "計算条件"])
         # 横持ちは画面の製品別と同じ形: 製品ごとに4行、列は8費目。値は縦持ちと同じ
         across = list(book["金額（横持ち）"].iter_rows(values_only=True))
         heads = list(across[0][4:12])
@@ -799,6 +799,38 @@ class StudyApiFlow(unittest.TestCase):
         # 構成の変更は、した事ごとに1行（2製品の置き換えが1行）
         self.assertIn(("置き換え", OLD, NEW, 2), [(r[0], r[1], r[3], r[6]) for r in
                                               book["構成の変更"].iter_rows(min_row=2, values_only=True)])
+
+    def test_excel_has_the_rewrite_screen_shape(self) -> None:
+        self.ok("POST", "/api/v2/bom/import", body={"sample": True})
+        number = self.ok("POST", "/api/v2/studies", body={})["header"]["number"]
+        q = f"number={number}"
+        self.ok("PUT", "/api/v2/targets", q, {"products": [P1, P2, "ZZ9999-001"]})
+        self.ok("POST", "/api/v2/replace/apply", q + "&plan=A", {"old": OLD, "new": NEW})
+        stay = next(p for p in self.ok("GET", "/api/v2/after-parts", q)["places"] if p["part"] == "ST0050-001" and p["product"] == P1)
+        self.ok("POST", "/api/v2/structure", q + "&plan=A", {"quantity": [{**{k: stay[k] for k in ("product", "balloon", "part")}, "quantity": "0"}]})
+        self.ok("POST", "/api/v2/structure", q + "&plan=A", {"add": [{"product": P2, "part": "PL0030-001", "quantity": "1"}]})
+        book = load_openpyxl().load_workbook(io.BytesIO(self.api.handle("GET", "/api/v2/export/study", q).body))
+        moved, every = book["構成変更（変えた行）"], book["構成変更（全部）"]
+        # 列は画面と同じ: 風船・サブ番号・品番・名称・仕様・状態、その右に製品ごとの数量（見出しは品番と名称の2段）
+        head = [c.value for c in every[1]]
+        self.assertEqual(head[:6], ["風船", "サブ番号", "品番", "名称", "仕様", "状態"])
+        self.assertEqual([h.split("\n")[0] for h in head[6:]], [P1, P2, "ZZ9999-001"])
+        self.assertEqual(head[8], "ZZ9999-001\n未登録")
+        self.assertEqual((moved.freeze_panes, every.freeze_panes), ("G2", "G2"))
+        # 変えた行のシートは、変えた箇所のある行だけ。全部のシートは、その行も変えていない行も持つ
+        cells = {r[2].value: r for r in moved.iter_rows(min_row=2)}
+        self.assertEqual(set(cells), {NEW, "ST0050-001", "PL0030-001"})
+        self.assertGreater(every.max_row, moved.max_row)
+        self.assertLessEqual(set(cells), {r[2].value for r in every.iter_rows(min_row=2)})
+        # 変えたセルは画面と同じ色で、現行の値をメモに持つ（同じセルに2つの値を出さない）
+        new, gone, added = cells[NEW], cells["ST0050-001"], cells["PL0030-001"]
+        self.assertEqual((new[2].fill.fgColor.rgb[-6:], new[2].comment.text), ("FFF4D6", f"現行 {OLD}"))
+        self.assertEqual((gone[6].value, gone[6].comment.text, gone[7].value, gone[7].comment), (0, "現行 2", 2, None))
+        self.assertEqual(gone[2].comment, None)
+        self.assertEqual((added[6].value, added[7].value, added[7].comment.text, added[2].comment.text), (None, 1, "現行には無い", "現行には無い"))
+        # 風船番号の無い行は最後
+        balloons = [r[0].value for r in every.iter_rows(min_row=2)]
+        self.assertEqual(balloons, sorted(balloons, key=lambda b: b is None))
 
     def test_replacing_the_common_part_keeps_every_product_positive(self) -> None:
         self.ok("POST", "/api/v2/bom/import", body={"sample": True})
