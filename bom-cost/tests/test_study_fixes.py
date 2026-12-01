@@ -81,6 +81,31 @@ class Inputs(FixCase):
         self.assertEqual(input_amount("−2"), Decimal(-2))
 
 
+class UnknownParts(FixCase):
+    """構成変更で打った、部品表にも仮品番にも無い品番は、聞いてから仮品番に足して受け付ける。"""
+
+    def test_unknown_codes_become_blank_temps_only_when_asked(self) -> None:
+        self.open(SIMPLE, ["X"])
+        # 聞く前（check）は足さない。全角と半角で同じになる品番は1つ、部品表にある品番は出さない
+        self.assertEqual(self.store.add_temps(self.number, ["ＮＥＷ２", "NEW2", "OLD", "S"], check=True), ["ＮＥＷ２"])
+        self.assertEqual(self.store.workspace(self.number).temps, [])
+        with self.assertRaisesRegex(ValueError, "部品表にも仮品番にもありません"):
+            self.store.apply_replace(self.number, "A", "OLD", "NEW2")
+        # 足すと、名称と材料費の空いた仮品番が後ろに並び、そのまま置き換えに使える（材料費が空なので計算は不完全）
+        self.store.save_temps(self.number, [{"code": "T1", "name": "先の仮品番", "material": "5"}])
+        self.assertEqual(self.store.add_temps(self.number, ["ＮＥＷ２"]), ["ＮＥＷ２"])
+        temps = self.store.workspace(self.number).temps
+        self.assertEqual([(t.code, t.name, t.material, t.base) for t in temps], [("T1", "先の仮品番", Decimal(5), None), ("NEW2", "", None, None)])
+        self.assertEqual(self.store.add_temps(self.number, ["NEW2", "T1"]), [])
+        self.store.apply_replace(self.number, "A", "OLD", "NEW2")
+        self.assertEqual(self.changes(), {("X", "1", "OLD"): ("NEW2", "2")})
+        self.assertTrue(self.material()["incomplete"]["A"])
+        # 材料費を打てば、計算に入る
+        self.store.save_temps(self.number, [{"code": t.code, "name": t.name, "material": "130" if t.code == "NEW2" else t.material} for t in temps])
+        row = self.material()
+        self.assertEqual((row["plans"]["A"] - row["now"], row["incomplete"]["A"]), (Decimal(60), False))
+
+
 class ApiShapes(unittest.TestCase):
     def setUp(self) -> None:
         self.store = Store(":memory:")
@@ -96,6 +121,14 @@ class ApiShapes(unittest.TestCase):
     def status(self, method: str, path: str, body: object) -> tuple[int, str]:
         r = self.api.handle(method, path, self.q, json.dumps(body).encode())
         return r.status, r.json().get("error", "") if r.status >= 300 else ""
+
+    def test_unknown_codes_are_checked_then_added_as_temps(self) -> None:
+        add = lambda body: self.api.handle("POST", "/api/v2/temp-items/add", self.q, json.dumps(body).encode()).json()  # noqa: E731
+        self.assertEqual(add({"codes": ["NEW9", "OLD"], "check": True}), {"unknown": ["NEW9"]})
+        self.assertEqual(self.api.handle("GET", "/api/v2/temp-items", self.q).json()["rows"], [])
+        self.assertEqual(add({"codes": ["NEW9"]}), {"unknown": ["NEW9"]})
+        self.assertEqual([r["code"] for r in self.api.handle("GET", "/api/v2/temp-items", self.q).json()["rows"]], ["NEW9"])
+        self.assertEqual(self.status("POST", "/api/v2/replace/apply", {"old": "OLD", "new": "NEW9"}), (200, ""))
 
     def test_n_bad_shapes_and_huge_numbers_are_400_and_not_saved(self) -> None:
         for method, path, body in (

@@ -4,6 +4,20 @@
 // ⑧ 品番と数量を、その欄で打ち替える。品番は行に出ている親の全部に、数量は親ごとに効く。空にすると現行に戻る。
 // 親が組立品なら、中を変えた組立品に新しい品番が付き（サーバが決める）、開いた時に出していた製品の範囲に効く
 // key 11 は⑪バリエーション: 同じ表で、直下の製品の行と足し引きの行を打つ（その製品の部品を引く行はマイナスの数）
+// 打った品番のうち部品表にも仮品番にも無い物を、まとめて1回聞いてから仮品番に足す（名称と材料費は⑨で後から打つ）。
+// やめた時は、足さなかった品番（打ったままの表記）を返す。打ち間違いは、ここで並んだ品番を見て気づく
+async function takeUnknown(codes) {
+  const list = [...new Set(codes.filter(Boolean))];
+  if (!list.length) return new Set();
+  const { unknown } = await api("POST", "/api/v2/temp-items/add", q(), { codes: list, check: true });
+  if (!unknown.length) return new Set();
+  if (!confirm(`部品表に無い品番です: ${unknown.join("・")}\n仮品番に足して使いますか？（名称と材料費は、仮品番の画面で後から打てます）`)) return new Set(unknown);
+  await api("POST", "/api/v2/temp-items/add", q(), { codes: unknown });
+  items.clear(); // 未登録と覚えた品番を引き直す
+  tell("saved");
+  return new Set();
+}
+
 async function rewriteScreen(main, cur, key = 8) {
   const ro = !canWrite();
   let rows = [];
@@ -303,6 +317,25 @@ async function rewriteScreen(main, cur, key = 8) {
   };
   const run = async (typed, counts, ready) => {
     await lookup([...typed.values(), ...ready.map((x) => x.part)]);
+    // 流用した仮品番に、登録の無い品番を打った時は、その仮品番の品番を替える（仮品番を足さない）
+    const renaming = new Set([...typed].filter(([row, text]) => text && me.data.bases[row.part] && items.get(text) && !items.get(text).registered).map(([row]) => row));
+    let refused = new Set();
+    try {
+      refused = await takeUnknown([...[...typed].filter(([row]) => !renaming.has(row)).map(([, text]) => text), ...ready.map((x) => x.part)]);
+    } catch (e) {
+      fail(e);
+    }
+    // 足さなかった品番は送らない（その行は品番も一緒に打った数量も戻り、足しかけの行は打ち直すまで残す）
+    for (const [row, text] of [...typed]) {
+      if (renaming.has(row) || !refused.has(text)) continue;
+      typed.delete(row);
+      counts.delete(row);
+    }
+    for (const x of ready.filter((x) => refused.has(x.part))) {
+      x.d.refused = true;
+      x.d.sending = false;
+    }
+    ready = ready.filter((x) => !refused.has(x.part));
     const body = { back: [], quantity: [], replace: [], add: [], inside: [] };
     const renames = [];
     // 親が製品なら直下の箇所、組立品なら組立品の中の箇所として送る。1つの箇所の品番と数量は1つにまとめる
@@ -316,8 +349,7 @@ async function rewriteScreen(main, cur, key = 8) {
       : body.add.push({ product: parent, balloon, part, quantity }));
     let count = 0;
     for (const [row, text] of typed) {
-      // 流用した仮品番に、登録の無い品番を打った時は、その仮品番の品番を替える
-      if (text && me.data.bases[row.part] && items.get(text) && !items.get(text).registered) {
+      if (renaming.has(row)) {
         renames.push([row.part, text]);
         continue;
       }
@@ -510,6 +542,7 @@ async function rewriteScreen(main, cur, key = 8) {
       const top = picked.flatMap((g) => g.top.map((t) => ({ ...t, new: to })));
       const inner = picked.flatMap((g) => g.inner.map((x) => ({ ...x, new: to })));
       await later(async () => {
+        if ((await takeUnknown([to])).size) return done("やめました");
         if (range.value !== "deep") {
           const body = me.child ? { inside: top } : { replace: top };
           if (await work("変更しています", () => send("/api/v2/structure", body, `${top.length} 箇所を ${to} に替えました`)) === false) return;

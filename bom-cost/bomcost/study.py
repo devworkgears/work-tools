@@ -1604,6 +1604,27 @@ class StudyStore:
         for c in merged.values():
             self._insert(sid, c.plan, c.product, c.slot, c.parent)
 
+    def add_temps(self, number: str, codes: Sequence[Any], *, check: bool = False) -> list[str]:
+        """部品表にも仮品番にも無い品番を、名称と材料費の空いた仮品番として後ろに足す（構成変更で打った品番を、聞いてから受け付ける）。
+
+        返すのは、無かった品番の打ったままの表記（全角を半角にそろえて同じになる物は1つ）。check なら足さずに返すだけ。
+        """
+        ws = self.workspace(number)
+        fresh: dict[str, str] = {}  # そろえた品番 → 打ったままの表記
+        for value in codes:
+            code = known_code(value, ws.bom.items)
+            if code not in ws.bom.items and code not in fresh:
+                fresh[code] = str(value).strip()
+        if fresh and not check:
+            sid = self.study_id(number)
+            with self._conn:
+                start = self._conn.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM v2_temp_item WHERE study_id = ?", (sid,)).fetchone()[0]
+                self._conn.executemany(
+                    "INSERT INTO v2_temp_item (study_id, position, code, name, material, base, specification) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(sid, start + i, code, "", None, None, "") for i, code in enumerate(fresh)])
+                self._touch(sid)
+        return list(fresh.values())
+
     def rename_temp(self, number: str, code: Any, new: Any) -> None:
         """仮品番の品番を替える。"""
         old_code, new_code = input_code(code), input_code(new, name="新しい品番")

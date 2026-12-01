@@ -314,6 +314,7 @@ class StudyApi:
             ("POST", r"/api/v2/changes/drop-deep", self.drop_deep),
             ("GET", r"/api/v2/temp-items", self.temp_items),
             ("PUT", r"/api/v2/temp-items", self.put_temp_items),
+            ("POST", r"/api/v2/temp-items/add", self.add_temp_items),
             ("GET", r"/api/v2/conditions", self.conditions),
             ("PUT", r"/api/v2/conditions", self.put_conditions),
             ("GET", r"/api/v2/calc", self.calc),
@@ -735,6 +736,11 @@ class StudyApi:
         known = _list(body, "known") if "known" in body else None
         self.store.save_temps(_number(params), _objects(body, "rows"), known)
         return self.temp_items({"number": _number(params)})
+
+    def add_temp_items(self, params: dict[str, str], body: dict[str, Any]) -> "Response":
+        """codes のうち部品表にも仮品番にも無い品番（unknown）を、仮品番に足す。check: true は足さずに unknown を返すだけ。"""
+        unknown = self.store.add_temps(_number(params), _list(body, "codes"), check=body.get("check") is True)
+        return self._json({"unknown": unknown})
 
     # ⑦ 結果・計算条件 -------------------------------------------------------
 
