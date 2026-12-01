@@ -118,7 +118,7 @@ function productSearchDialog(add) {
   const name = el("input", { class: "in" });
   const model = el("input", { class: "in" });
   const spec = el("select", { class: "in" }, el("option", { value: "" }, "全て"));
-  const list = el("div");
+  const list = el("div", { style: "max-height:calc(100vh - 280px);overflow:auto" }); // 一覧だけを送り、上の欄とボタンは残す
   let found = [];
   const checks = new Map();
   const search = async () => {
@@ -141,21 +141,22 @@ function productSearchDialog(add) {
       fail(e);
     }
   };
+  // 全選択・追加は一覧の上に置く
   const d = dialog("品番検索", [
     el("div", { class: "row" }, el("label", { class: "f" }, "品番", code), el("label", { class: "f" }, "名称", name),
       el("label", { class: "f" }, "系列", model), el("label", { class: "f" }, "タイプ", spec),
       el("button", { class: "btn", style: "align-self:flex-end", onclick: search }, "検索")),
+    el("div", { class: "row", style: "margin:8px 0" },
+      el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = true; }) }, "全選択"),
+      el("span", { class: "sp" }),
+      el("button", {
+        class: "btn pri", onclick: () => {
+          add(found.filter((p) => checks.get(p.code)?.checked).map((p) => p.code));
+          d.close();
+        },
+      }, "追加"),
+      el("button", { class: "btn", onclick: () => d.close() }, "閉じる")),
     list,
-  ], [
-    el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = true; }) }, "全選択"),
-    el("span", { class: "sp" }),
-    el("button", {
-      class: "btn pri", onclick: () => {
-        add(found.filter((p) => checks.get(p.code)?.checked).map((p) => p.code));
-        d.close();
-      },
-    }, "追加"),
-    el("button", { class: "btn", onclick: () => d.close() }, "閉じる"),
   ]);
   for (const input of [code, name, model]) input.addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
   search();
