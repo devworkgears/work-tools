@@ -699,6 +699,22 @@ class RefuseDeletingUsedTemps(LevelCase):
         self.store.save_temps(self.number, [{"code": "T1", "base": "U"}, {"code": "T2"}, {"code": "T9"}])
         self.assertEqual(self.codes(), ["T1", "T2", "T9"])
 
+    def test_a_temp_used_only_by_dropped_targets_is_deleted_with_those_changes(self) -> None:
+        self.store.save_temps(self.number, [{"code": "T3"}, {"code": "T4"}])
+        self.store.apply_places(self.number, "A", [{"product": "P1", "balloon": "3", "old": "S", "new": "T3"},
+                                                   {"product": "P1", "balloon": "2", "old": "K", "new": "T4"},
+                                                   {"product": "P2", "balloon": "3", "old": "S", "new": "T3"}])
+        # 対象品番に残る P2 が使っている間は消せない
+        self.store.save_targets(self.number, ["P2", "P3"])
+        with self.assertRaisesRegex(ValueError, "仮品番 T3 は構成変更で使っているので消せません"):
+            self.store.save_temps(self.number, [{"code": "T4"}])
+        # 外した製品の変更は画面に出ないので、そこでだけ使っている T3 は消せて、T3 を使う変更も消える
+        self.store.save_targets(self.number, ["P3"])
+        self.store.save_temps(self.number, [{"code": "T4"}])
+        self.assertEqual(self.codes(), ["T4"])
+        self.store.save_targets(self.number, ["P1", "P2", "P3"])
+        self.assertEqual({k: v for k, v in self.changes().items() if k[0] in ("P1", "P2")}, {("P1", "2", "K"): ("T4", "1")})
+
 
 if __name__ == "__main__":
     unittest.main()
