@@ -1574,9 +1574,9 @@ class StudyStore:
         # 対象品番から外した製品の変更は画面に出ないので、そこでだけ使っている仮品番は、その変更と一緒に消す
         gone = set(kept) - {t.code for t in temps} - set(renamed)
         if gone:
-            in_changes = {c for product, *codes in self._conn.execute(
-                "SELECT product, parent, part FROM v2_slot WHERE study_id = ? AND product IN "
-                "(SELECT product FROM v2_target WHERE study_id = ?)", (sid, sid)) for c in codes}
+            in_changes = {c for row in self._conn.execute(
+                "SELECT parent, part FROM v2_slot WHERE study_id = ? AND product IN "
+                "(SELECT product FROM v2_target WHERE study_id = ?)", (sid, sid)) for c in row}
             if busy := sorted(gone & in_changes):
                 raise ValueError(f"仮品番 {'・'.join(busy)} は構成変更で使っているので消せません（先に構成変更で元に戻してください）")
             inner = {s.part: t.code for t in temps for s in t.lines}
