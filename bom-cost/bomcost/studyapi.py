@@ -327,6 +327,7 @@ class StudyApi:
             ("GET", r"/api/v2/export/study", self.export_study),
             ("GET", r"/api/v2/export/structure", self.export_structure),
             ("GET", r"/api/v2/export/release-drift", self.export_release_drift),
+            ("POST", r"/api/v2/export/sheet", self.export_sheet),
         ]
 
     def _json(self, data: Any) -> "Response":
@@ -900,6 +901,16 @@ class StudyApi:
         """
         ws = self._ws(params)
         return self._xlsx(f"構成_{ws.number}", whole_structure(ws, self._plan(params)))
+
+    def export_sheet(self, params: dict[str, str], body: dict[str, Any]) -> "Response":
+        """品番検索で選んだ製品品番から、構成と原価の Excel（画面を通さない入口と同じ物）。検討は作らない。"""
+        from .sheet import build  # sheet がこのモジュールを読むので、使う時に読む
+
+        products = body.get("products")
+        codes = [p for p in products if isinstance(p, str) and p.strip()] if isinstance(products, list) else []
+        if not codes:
+            raise ValueError("品番を選んでください")
+        return self._xlsx(f"構成原価_{datetime.now():%Y%m%d-%H%M%S}", build(self.store, codes, "品番検索"))
 
     def export_release_drift(self, params: dict[str, str]) -> "Response":
         """確定した版の時と今の部品表で、原価・構成・年間台数が違う所だけを Excel に出す。違いが無ければ same を返す。"""

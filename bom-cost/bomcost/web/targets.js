@@ -113,7 +113,8 @@ async function targetsScreen(main, cur) {
   grid.focus();
 }
 
-function productSearchDialog(add) {
+// add は選んだ品番を受け取る。false を返すと窓を閉じない。action は決めるボタンの字
+function productSearchDialog(add, action = "追加") {
   const code = el("input", { class: "in" });
   const name = el("input", { class: "in" });
   const model = el("input", { class: "in" });
@@ -151,10 +152,10 @@ function productSearchDialog(add) {
       el("span", { class: "sp" }),
       el("button", {
         class: "btn pri", onclick: () => {
-          add(found.filter((p) => checks.get(p.code)?.checked).map((p) => p.code));
+          if (add(found.filter((p) => checks.get(p.code)?.checked).map((p) => p.code)) === false) return;
           d.close();
         },
-      }, "追加"),
+      }, action),
       el("button", { class: "btn", onclick: () => d.close() }, "閉じる")),
     list,
   ]);

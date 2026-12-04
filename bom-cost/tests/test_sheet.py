@@ -13,10 +13,12 @@ from pathlib import Path
 import example_settings
 from test_study_level import ALL, bom
 from bomcost import settings
+from bomcost.api import Api
 from bomcost.formula import Head, breakdown, registered_own
 from bomcost.importer import load_openpyxl, save_workbook
 from bomcost.model import CostHead, CostRow, Item, Volume
 from bomcost.sheet import build, main, read_codes
+from bomcost.store import Store
 from bomcost.studyapi import write_sheets
 from bomcost.study import Prices, StudyStore
 
@@ -104,6 +106,36 @@ class Build(unittest.TestCase):
         self.assertEqual(sheet.cell(row=cells["=1+1"], column=4).data_type, "s")
         self.assertEqual(sheet.cell(row=cells["諸経費"], column=8).number_format, "0.0%")
         self.assertEqual(sheet.freeze_panes, "J2")
+
+
+class FromSearch(unittest.TestCase):
+    """画面の［品番から Excel］: 品番検索で選んだ品番から、同じ Excel を検討を作らずに出す。"""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.api = Api(self.store)
+        StudyStore(self.store.connection).replace_bom(bom(), ALL)
+
+    def post(self, body: object):
+        return self.api.handle("POST", "/api/v2/export/sheet", "", json.dumps(body).encode())
+
+    def test_the_chosen_products_come_out_as_the_same_workbook(self) -> None:
+        r = self.post({"products": ["P1", "P2"]})
+        self.assertEqual(r.status, 200, r.body[:200])
+        self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
+        book = load_openpyxl().load_workbook(io.BytesIO(r.body))
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成（全階層）", "品目", "計算条件", "確認"])
+        self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (10, 11)], ["P1", "P2"])
+        conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
+        self.assertEqual(self.api.handle("GET", "/api/v2/studies", "", b"").json()["studies"], [])  # 検討は作らない
+
+    def test_nothing_chosen_is_refused(self) -> None:
+        for body in ({}, {"products": []}, {"products": [" "]}, {"products": "P1"}):
+            r = self.post(body)
+            self.assertEqual(r.status, 400, body)
+            self.assertIn("品番を選んで", r.json()["error"])
 
 
 class Main(unittest.TestCase):

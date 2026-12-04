@@ -138,8 +138,10 @@ async function api(method, path, params = {}, body) {
   return res.json();
 }
 
-async function download(path, params, name) {
-  const res = await request(path + query(params));
+// body を渡すと POST（JSON）で頼む
+async function download(path, params, name, body) {
+  const res = await request(path + query(params), body === undefined ? undefined
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error((await res.json()).error);
   // ファイルでなく JSON が返った時は、落とさずにその中身を返す
   if ((res.headers.get("Content-Type") || "").includes("json")) return res.json();

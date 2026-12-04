@@ -5,6 +5,22 @@
 const SHOW_VERSIONS = true;
 // ⑤構成一覧・⑥変更一覧のボタンを出すか。今は隠す（画面は残す）
 const SHOW_LISTS = false;
+// ［品番から Excel］（品番検索で選んだ製品の構成と原価を、検討を作らずに Excel に出す）を出すか
+const SHOW_SHEET = true;
+
+function sheetButton() {
+  const pick = (codes) => {
+    if (!codes.length) {
+      alert("品番に印を付けてください");
+      return false;
+    }
+    const t = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    const name = `構成原価_${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}.xlsx`;
+    work("Excel を作っています", () => download("/api/v2/export/sheet", {}, name, { products: codes })).catch(fail);
+  };
+  return el("button", { class: "btn", onclick: () => productSearchDialog(pick, "Excel を出す") }, "品番から Excel");
+}
 
 async function hubScreen(main, cur) {
   if (S.version !== null) return pastHub(main);
@@ -118,7 +134,7 @@ async function hubScreen(main, cur) {
       el("span", { class: "mini", style: "margin-left:8px" }, "検討番号"), numberInput,
       el("button", { class: "btn", onclick: read, disabled: S.mode === "new" }, "読込"),
       el("button", { class: "btn", onclick: studyListDialog, disabled: S.mode === "new" }, "一覧検索"),
-      el("span", { class: "sp" }), bomNote,
+      el("span", { class: "sp" }), SHOW_SHEET ? sheetButton() : null, bomNote,
       el("button", { class: "btn quiet", onclick: () => importDialog(() => imported().catch(fail)) }, "⋯")),
     el("div", { class: "card" },
       el("div", { class: "h" }, el("span", { class: "no" }, S.number || "　"), SHOW_VERSIONS ? [working, release, past] : null),
