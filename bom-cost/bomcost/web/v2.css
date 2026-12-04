@@ -149,6 +149,22 @@ table.grid td.bad, table.grid th.bad { background: var(--warn-bg); color: var(--
 table.grid td.mark { color: var(--accent); min-width: 32px; text-align: center; }
 table.grid td.act { cursor: pointer; text-align: center; }
 table.grid td.link { cursor: pointer; text-decoration: underline dotted; }
+/* ⑧の下の結果の行: 表を下へ送っても、枠の下に残る。罫線を重ねる引き方だと、固定した行の罫線の所から裏の行が透けるので、
+   下の行がある表は罫線をセルごとに右と下にだけ引く */
+table.grid.withfoot { border-collapse: separate; border-spacing: 0; border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+table.grid.withfoot th, table.grid.withfoot td { border-width: 0 1px 1px 0; border-radius: 0; } /* 打てるセル（.in）の丸みも消す */
+table.grid.withfoot th.split, table.grid.withfoot td.split { border-left: 2px solid var(--accent); }
+.listview table.grid tfoot { position: sticky; bottom: 0; z-index: 1; }
+table.grid tfoot td { background: var(--head); min-width: 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.grid tfoot tr:first-child td { border-top: 2px solid var(--sub); }
+table.grid tfoot td.lab { color: var(--sub); font-weight: 600; }
+table.grid tfoot td.key { font-weight: 700; }
+table.grid tfoot td.own { background: var(--own); }
+table.grid tfoot td.bad { background: var(--warn-bg); color: var(--warn); }
+table.grid tfoot td.stale { color: var(--line); }
+table.grid td.plus { color: var(--warn); font-weight: 700; }
+table.grid td.minus { color: var(--sel-ink); font-weight: 700; }
+.nowline .spent { margin-left: 12px; padding: 1px 6px; border-radius: 4px; background: var(--panel); }
 input.cellin { width: 100%; min-width: 80px; border: 0; outline: 0; padding: 0; font: inherit; background: transparent; }
 
 /* 結果の表 */

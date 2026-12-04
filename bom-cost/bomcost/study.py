@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS v2_volume (
 CREATE TABLE IF NOT EXISTS v2_bom_settings (settings TEXT NOT NULL);
 -- 部品表を書き換えるたびに1つ増やす（読み出しの控えを使い続けてよいかの印）
 CREATE TABLE IF NOT EXISTS v2_bom_stamp (n INTEGER NOT NULL);
+-- 表（item・bom_line・cost・volume）ごとの、最後に取り込んだ日時
+CREATE TABLE IF NOT EXISTS v2_bom_imported (kind TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v2_column_map (
     headers TEXT NOT NULL,
     kind TEXT NOT NULL,
@@ -843,16 +845,18 @@ def material_effects(ws: Workspace, plan: str) -> dict[ChangeKey, Effect]:
     return out
 
 
-def calculate_heads(ws: Workspace, heads: Sequence[Head] = COMPARE_HEADS) -> dict[Head, dict[str, Any]]:
+def calculate_heads(ws: Workspace, heads: Sequence[Head] = COMPARE_HEADS, products: Sequence[str] | None = None,
+                    prices: Prices | None = None) -> dict[Head, dict[str, Any]]:
     """費目ごとに、対象品番ごとの今と案ごとの原価・年間の影響・台数の加重平均。DB は読むだけ（渡した Workspace だけを見る）。
 
     単価の無い品番への置き換えは、単価が分かるまで現行のまま（不完全の印を付ける）。
     案の値＝（今の材料費小計＋部品の増減）と、製品自身の値（⑩で書き換えた費目はその値）から式で出す。
     base＝年間の影響に入れた製品の、今の値×年間台数の合計（現行比の元）。
     台数の加重平均＝年間の影響 ÷ 年間の影響に入れた製品の年間台数の合計（1台あたりの増減）。台数の合計が 0 なら None。
+    products を渡すと、その製品（対象品番のうち）だけを出す（年間の影響もその製品だけの合計）。prices は材料費の控えを使い回す時に渡す。
     """
     bom = ws.bom
-    prices = Prices(bom)
+    prices = prices or Prices(bom)
     rates = ws.use_rates()
     all_checked = check_changes(ws)
     checked = [c for c in all_checked if c.counted]
@@ -876,7 +880,8 @@ def calculate_heads(ws: Workspace, heads: Sequence[Head] = COMPARE_HEADS) -> dic
     # バリエーション → （元の製品, 1台あたりの数）。元の製品の直下の変更は、元の製品の数を掛けてバリエーションにも足す
     inherit = {v: (base, n) for base, found in followers(ws).items() for v, n in found}
     short = {plan: variation_shortfalls(ws, plan) for plan in plans} if variations else {}
-    for product in ws.targets:
+    wanted = None if products is None else set(products)
+    for product in [p for p in ws.targets if wanted is None or p in wanted]:
         own = registered_own(bom, product)
         now_material, full = prices.of(product)
         now_missing = not full
@@ -935,6 +940,27 @@ def calculate_heads(ws: Workspace, heads: Sequence[Head] = COMPARE_HEADS) -> dic
         counted = res.pop("counted")
         res["weighted"] = {p: res["impact"][p] / counted[p] if counted[p] else None for p in plans}
     return results
+
+
+def structure_money(ws: Workspace, plan: str, products: Sequence[str], codes: Iterable[str]) -> dict[str, Any]:
+    """⑧の単価の列と、下の結果の行。DB は読むだけ。
+
+    prices: 品番 → 1個あたりの材料費の Price（中の一部が分からない組立品は full が偽）。
+    totals: 製品 → material（材料費小計・変えた後）・after／now（製造原価の変えた後／現行）・annual（年間台数）・
+    incomplete（不完全）・own（⑩で費目を書き換えたか）。
+    """
+    prices = Prices(ws.bom)
+    unit = {code: prices.of(code) for code in dict.fromkeys(codes)}
+    results = calculate_heads(ws, (Head.MATERIAL, Head.MANUFACTURING), products, prices)
+    material = {r["product"]: r for r in results[Head.MATERIAL]["rows"]}
+    edited = {product for product, _ in ws.owns.get(plan, {})}
+    totals = {}
+    for r in results[Head.MANUFACTURING]["rows"]:
+        product = r["product"]
+        totals[product] = {"material": material[product]["plans"].get(plan), "after": r["plans"].get(plan), "now": r["now"],
+                           "annual": r["annual"], "incomplete": bool(r["now_incomplete"] or r["incomplete"].get(plan)),
+                           "own": product in edited}
+    return {"prices": unit, "totals": totals}
 
 
 def own_rows(ws: Workspace, plan: str, outside: bool = False) -> list[dict[str, Any]]:
@@ -1077,12 +1103,20 @@ class StudyStore:
                 c.execute("DELETE FROM v2_volume")
                 c.executemany("INSERT INTO v2_volume VALUES (?, ?)",
                               [(v.product, str(v.annual)) for v in version.volumes.values()])
+            at = datetime.now().replace(microsecond=0).isoformat(sep=" ")
+            c.executemany("INSERT OR REPLACE INTO v2_bom_imported VALUES (?, ?)", [(t, at) for t in BOM_TABLES if t in tables])
             self._bump_bom()
         self._take_deltas()
 
+    def imported_at(self) -> dict[str, str]:
+        """表（item・bom_line・cost・volume）→ 最後に取り込んだ日時（「2026-12-04 18:30:00」の形）。消した表と、まだ入れていない表は無い。"""
+        return dict(self._conn.execute("SELECT kind, at FROM v2_bom_imported").fetchall())
+
     def clear_bom(self) -> None:
         """取り込んだ部品表（品目・構成・原価・年間台数）を全部消す。検討と列の対応づけは残す。"""
-        self.replace_bom(Version("empty"), ("item", "bom_line", "cost", "volume"))
+        self.replace_bom(Version("empty"), BOM_TABLES)
+        with self._conn:
+            self._conn.execute("DELETE FROM v2_bom_imported")
 
     def save_columns(self, headers: Sequence[str], kind: str, columns: Mapping[str, str]) -> None:
         """取り込みの列の対応（項目 → 見出し）を、見出しの並びと表の種類ごとに残す。"""
@@ -1109,7 +1143,7 @@ class StudyStore:
             return False
         with self._conn:
             if row is not None:
-                for table in ("v2_item", "v2_line", "v2_cost", "v2_volume", "v2_bom_settings", "v2_column_map"):
+                for table in ("v2_item", "v2_line", "v2_cost", "v2_volume", "v2_bom_settings", "v2_column_map", "v2_bom_imported"):
                     self._conn.execute(f"DELETE FROM {table}")
                 self._bump_bom()
             self._conn.execute("INSERT INTO v2_bom_settings VALUES (?)", (now,))

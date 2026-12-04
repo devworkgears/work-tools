@@ -2,7 +2,8 @@
 // 中身は model が持つ: nRows()・nCols()・cell(r, c) → {text, edit: 入力欄と写しに使う値（無ければ text）, cls, editable, th,
 // lock: 書けず、打った文字も貼った値もほかの列へ回さない}・set(r, c, text)。
 // 任意で groups()（見出しの上の段・{ text, span, cls }）・head()（見出しの行・{ text, cls, title, action } で押せる見出し）・action(r, c)（クリックで動くセル）・changed()（書き換えの後に1回）・
-// grow()（空の行を1行足す。足せなければ false）・idle()（打っていたセルを閉じた後）。
+// grow()（空の行を1行足す。足せなければ false）・idle()（打っていたセルを閉じた後）・
+// foot()（中身の行の下に出す行の並び。行は { text, span, cls, title } の並び。選べず、打てない）。
 "use strict";
 
 // 語の読み替え（画面の語 → 使う語）。起動の時にサーバーから受け取る。語がまるごと同じか、後ろに「（…）」が付いた物だけ替える
@@ -103,8 +104,8 @@ class Grid {
       }
       rows.push(tr);
     }
-    // 見出しは毎回作り直し、中身の行は変わった物だけ作り直す（列の多い表で、1つ打つたびに全部を描くと遅い）
-    const old = [...this.table.children].slice(this.heads);
+    // 見出しは毎回作り直し、中身の行は変わった物だけ作り直す（列の多い表で、1つ打つたびに全部を描くと遅い）。下の行（tfoot）は中身に数えない
+    const old = [...this.table.children].filter((x) => x !== this.foot).slice(this.heads);
     const drawn = [];
     for (let r = 0; r < nr; r++) {
       const cells = [];
@@ -127,22 +128,48 @@ class Grid {
         tr.append(td);
       });
       if (old[r]) old[r].replaceWith(tr);
-      else this.table.append(tr);
+      else this.table.insertBefore(tr, this.foot || null);
     }
     for (const tr of old.slice(nr)) tr.remove();
     for (const tr of [...this.table.children].slice(0, this.heads)) tr.remove();
     this.table.prepend(...rows);
     this.heads = rows.length;
     this.drawn = drawn;
+    this.renderFoot();
     for (const td of this.table.querySelectorAll(".cur")) td.classList.remove("cur");
     const at = this.td(this.sel.r, this.sel.c);
     if (at) at.classList.add("cur");
     if (this.model.selected) this.model.selected(this.sel.r);
   }
 
+  // 下の行は打っている途中でも描き直す（返事が遅れて届く合計など。中身の行の入力欄には触らない）
+  renderFoot() {
+    const lines = this.model.foot ? this.model.foot() : [];
+    this.table.classList.toggle("withfoot", !!this.model.foot);
+    if (!lines.length) {
+      if (this.foot) this.foot.remove();
+      this.foot = null;
+      return;
+    }
+    if (!this.foot) this.foot = document.createElement("tfoot");
+    this.foot.replaceChildren(...lines.map((line) => {
+      const tr = document.createElement("tr");
+      for (const cell of line) {
+        const td = document.createElement("td");
+        td.textContent = label(cell.text ?? "");
+        if (cell.span) td.colSpan = cell.span;
+        if (cell.cls) td.className = cell.cls;
+        if (cell.title) td.title = cell.title;
+        tr.append(td);
+      }
+      return tr;
+    }));
+    if (this.table.lastElementChild !== this.foot) this.table.append(this.foot);
+  }
+
   td(r, c) {
     const tr = this.table.children[this.heads + r];
-    return (tr && tr.children[c]) || null;
+    return (tr && tr !== this.foot && tr.children[c]) || null;
   }
 
   focus() {

@@ -1,0 +1,155 @@
+"""画面を通さずに、製品品番の一覧から構成と原価の Excel を出す入口。データは架空。"""
+
+import contextlib
+import csv
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import example_settings
+from test_study_level import ALL, bom
+from bomcost import settings
+from bomcost.formula import Head, breakdown, registered_own
+from bomcost.importer import load_openpyxl, save_workbook
+from bomcost.model import CostHead, CostRow, Item, Volume
+from bomcost.sheet import build, main, read_codes
+from bomcost.studyapi import write_sheets
+from bomcost.study import Prices, StudyStore
+
+D = Decimal
+
+
+def folder(case: unittest.TestCase) -> Path:
+    made = tempfile.TemporaryDirectory()
+    case.addCleanup(made.cleanup)
+    return Path(made.name)
+
+
+class ReadCodes(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = folder(self)
+
+    def test_text_keeps_the_order_and_drops_blanks_and_repeats(self) -> None:
+        path = self.dir / "codes.txt"
+        path.write_text("品番\nP1\n\n P2 \nP1\nP3\tメモ\n", encoding="utf-8")
+        self.assertEqual(read_codes(path), ["品番", "P1", "P2", "P3"])
+
+    def test_csv_and_xlsx_read_the_first_column(self) -> None:
+        path = self.dir / "codes.csv"
+        with path.open("w", encoding="cp932", newline="") as f:
+            csv.writer(f).writerows([["品番", "名称"], ["P1", "製品1"], ["P2", ""]])
+        self.assertEqual(read_codes(path), ["品番", "P1", "P2"])
+        book = load_openpyxl().Workbook()
+        for row in (["品番"], [12345], ["P2"]):
+            book.active.append(row)
+        book.save(self.dir / "codes.xlsx")
+        self.assertEqual(read_codes(self.dir / "codes.xlsx"), ["品番", "12345", "P2"])  # 数字だけの品番は文字に
+
+
+class Build(unittest.TestCase):
+    def setUp(self) -> None:
+        self.conn = sqlite3.connect(":memory:")
+        self.addCleanup(self.conn.close)
+        self.store = StudyStore(self.conn)
+        v = bom()
+        v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50), CostHead.DIRECT: D(200)}))
+        v.add_volume(Volume("P1", D(1000)))
+        self.store.replace_bom(v, ALL)
+
+    def sheets(self, codes: list[str]) -> dict:
+        return {name: (head, rows) for name, head, rows, *_ in build(self.store, codes, "codes.txt")}
+
+    def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
+        got = self.sheets(["品番", "P1", "X9", "K", "P2"])
+        self.assertEqual(list(got), ["構成と原価", "構成（全階層）", "品目", "計算条件", "確認"])
+        checks = [(r[0], r[1]) for r in got["確認"][1]]
+        # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
+        self.assertIn(("部品表に無い", "X9"), checks)
+        self.assertIn(("構成が無い", "K"), checks)
+        self.assertNotIn(("部品表に無い", "品番"), checks)
+        self.assertIn(("償却費が未登録", "P2"), checks)
+        self.assertIn(("年間台数が未登録", "P2"), checks)
+        self.assertNotIn(("償却費が未登録", "P1"), checks)
+        head, _ = got["構成と原価"]
+        self.assertEqual(head[:9], ["風船", "サブ番号", "品番", "名称", "仕様", "状態", "単価（現行）", "単価", "単価の差"])
+        self.assertEqual([h.split("\n")[0] for h in head[9:]], ["P1", "P2"])
+
+    def test_the_prices_times_quantities_add_up_to_the_material_of_each_product(self) -> None:
+        head, rows = self.sheets(["P1", "P2"])["構成と原価"]
+        grid = rows[:rows.index([None] * len(head))]
+        prices = Prices(self.store.load_bom())
+        for i, product in enumerate(["P1", "P2"]):
+            column = sum(r[7] * r[9 + i] for r in grid if r[9 + i] is not None)
+            self.assertEqual(column, prices.of(product).value)
+        foot = {r[3]: r for r in rows[len(grid) + 1:]}
+        self.assertEqual(foot["材料費小計"][9], f"=SUMPRODUCT($H$2:$H${len(grid) + 1},J2:J{len(grid) + 1})")
+        # 現行の製造原価はシステムの計算の値（式の結果と比べる元）
+        now = breakdown(prices.of("P1").value, registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
+        self.assertEqual(foot["製造原価（現行）"][9], now)
+        self.assertEqual((foot["諸経費"][6], foot["諸経費"][7]), ("率", settings.rates().adjustment))
+        self.assertEqual(foot["年間台数"][9:], [D(1000), None])
+
+    def test_formulas_are_written_as_formulas_and_names_stay_text(self) -> None:
+        v = bom()
+        v.add_item(Item("K", "=1+1"))  # 「=」で始まる名称は式にしない
+        self.store.replace_bom(v, ("item",))
+        book = load_openpyxl().load_workbook(io.BytesIO(save_workbook(write_sheets(build(self.store, ["P1"])))))
+        sheet = book["構成と原価"]
+        cells = {sheet.cell(row=r, column=4).value: r for r in range(2, sheet.max_row + 1)}
+        self.assertEqual(sheet.cell(row=cells["材料費小計"], column=10).data_type, "f")
+        self.assertEqual(sheet.cell(row=cells["=1+1"], column=4).data_type, "s")
+        self.assertEqual(sheet.cell(row=cells["諸経費"], column=8).number_format, "0.0%")
+        self.assertEqual(sheet.freeze_panes, "J2")
+
+
+class Main(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = folder(self)
+        self.db = self.dir / "bom-cost.sqlite"
+        (self.dir / "settings.json").write_text(json.dumps({"adjustment_percent": "5", "indirect_percent": "10"}), encoding="utf-8")
+        self.addCleanup(settings.use, example_settings.EXAMPLE)  # main が DB の隣の設定を読むので、ほかのテストの設定に戻す
+        (self.dir / "codes.txt").write_text("P1\nP2\n", encoding="utf-8")
+
+    def run_main(self, *extra: str) -> int:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return main(["--db", str(self.db), str(self.dir / "codes.txt"), "--no-open", *extra])
+
+    def test_writes_the_workbook_next_to_the_list(self) -> None:
+        conn = sqlite3.connect(str(self.db))
+        settings.load(self.db)
+        StudyStore(conn).drop_old_bom()  # 画面で起動した時と同じく、DB の隣の設定を控えてから取り込む
+        StudyStore(conn).replace_bom(bom(), ALL)
+        conn.close()
+        self.assertEqual(self.run_main(), 0)
+        made = list(self.dir.glob("構成原価_*.xlsx"))
+        self.assertEqual(len(made), 1)
+        self.assertIn("構成と原価", load_openpyxl().load_workbook(made[0]).sheetnames)
+        out = self.dir / "out.xlsx"
+        self.assertEqual(self.run_main("--out", str(out)), 0)
+        self.assertTrue(out.is_file())
+
+    def test_a_bom_read_with_other_settings_is_dropped_and_stops(self) -> None:
+        # 画面と同じく、前に見た設定と違えば部品表を消す（前の設定で読んだ品番の桁などが残らないように）
+        conn = sqlite3.connect(str(self.db))
+        StudyStore(conn).drop_old_bom()  # 今のテストの設定（DB の隣の設定と違う）を控える
+        StudyStore(conn).replace_bom(bom(), ALL)
+        conn.close()
+        self.assertEqual(self.run_main(), 1)
+        conn = sqlite3.connect(str(self.db))
+        self.addCleanup(conn.close)
+        self.assertEqual(StudyStore(conn).load_bom().items, {})
+
+    def test_no_database_or_no_bom_stops(self) -> None:
+        self.assertEqual(self.run_main(), 1)
+        self.assertFalse(self.db.exists())  # 無い DB を作らない
+        sqlite3.connect(str(self.db)).close()
+        self.assertEqual(self.run_main(), 1)
+        self.assertEqual(list(self.dir.glob("構成原価_*.xlsx")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

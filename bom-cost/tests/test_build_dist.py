@@ -69,6 +69,7 @@ class BuildDist(unittest.TestCase):
         names = set(self.build().namelist())
         self.assertEqual(names, {
             "bom-cost/start.bat",
+            "bom-cost/excel.bat",
             "bom-cost/python/python.exe",
             "bom-cost/python/python312.zip",
             "bom-cost/python/python312._pth",
@@ -104,6 +105,15 @@ class BuildDist(unittest.TestCase):
         self.assertIn('if not exist "%HERE%data" mkdir "%HERE%data"', text)
         self.assertNotRegex(text, r"[A-Za-z]:\\")
         self.assertIn("\r\ntitle bom-cost - close this window to quit\r\n", text)
+
+    def test_sheet_launcher_takes_the_dropped_file(self) -> None:
+        text = self.build().read("bom-cost/excel.bat").decode("ascii")
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        self.assertIn('"%HERE%python\\python.exe" -E -m bomcost.sheet --db "%HERE%data\\bom-cost.sqlite" "%~1"\r\n', text)
+        self.assertNotRegex(text, r"[A-Za-z]:\\")
+        # 括弧の中の echo に「)」があると、そこで if の括弧が閉じてしまう
+        block = text[text.index('if "%~1"=="" (') + len('if "%~1"=="" ('):text.index("\r\n)\r\n")]
+        self.assertNotIn(")", block)
 
     def test_version_goes_into_version_file_and_title(self) -> None:
         commit = "0123456789abcdef0123456789abcdef01234567"

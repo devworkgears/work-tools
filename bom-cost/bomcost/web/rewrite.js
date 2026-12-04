@@ -64,6 +64,7 @@ async function rewriteScreen(main, cur, key = 8) {
       rows.splice(at < 0 ? rows.length : at, 0, d);
     }
     grid.render();
+    wantMoney(); // 出す製品が替わった時（読み直した時は refresh が読み直させる）
   };
   const restart = () => {
     drawing = me.view.drawing;
@@ -83,9 +84,111 @@ async function rewriteScreen(main, cur, key = 8) {
   const products = new Set(minus ? Object.values(S.variations || {}) : []);
   const fixed = (row) => !!row && !row.draft && (products.has(row.part) || [...row.cells.values()].some((s) => products.has(s.now)));
   const parents = () => me.columns();
-  // 列: 番号・風船・サブ番号・品番・名称・仕様・状態・子、その右に親ごとの数量
+  // ⑧の本体の窓だけ、単価・単価の差の列と、下の結果の行を出す（組立品の中の窓と⑪は出さない）
+  const priced = key === 8 && !me.child;
+  // 列: 番号・風船・サブ番号・品番・名称・仕様・状態・子（・単価・単価の差）、その右に親ごとの数量
   const [BALLOON, BRANCH, PART, NAME, SPEC, STATE, LOWER] = [1, 2, 3, 4, 5, 6, 7];
-  const left = 8;
+  const [PRICE, PRICE_DIFF] = priced ? [8, 9] : [-1, -1];
+  const left = priced ? 10 : 8;
+  // 単価と結果は、表を描いた後に別に読む（大きい部品表でも、打った後の表を待たせない）
+  let money = { prices: {}, totals: {} };
+  let moneyFor = null; // 読んだ時の製品の並び
+  let moneySeq = 0;
+  let moneyBusy = false;
+  const loadMoney = async () => {
+    const seq = ++moneySeq;
+    moneyBusy = true;
+    grid.renderFoot();
+    try {
+      const got = await api("POST", "/api/v2/structure/money", q({ plan: PLAN }), { products: parents() });
+      if (seq !== moneySeq) return;
+      money = got;
+    } finally {
+      if (seq === moneySeq) {
+        moneyBusy = false;
+        grid.render();
+        grid.renderFoot();
+      }
+    }
+  };
+  const wantMoney = () => {
+    const k = parents().join("\n");
+    if (!priced || !S.number || k === moneyFor) return;
+    moneyFor = k;
+    loadMoney().catch(fail);
+  };
+  const priceOf = (code) => (code ? money.prices[code] : undefined); // { value, full }。まだ届いていなければ undefined
+  const priceCell = (row) => {
+    const p = row && !row.draft ? priceOf(row.part) : undefined;
+    if (!p) return { text: "", cls: "r auto" };
+    if (p.value === null) return { text: "—", cls: "r bad", title: "単価が分からない（単価待ち）" };
+    return { text: fmt(p.value), cls: "r auto" + (p.full ? "" : " bad"), title: p.full ? null : "中に単価の分からない部品がある" };
+  };
+  // 品番を替えた行だけ、新しい単価 − 現行の単価（数量だけを変えた行と、足した行は空ける）
+  const replacedFrom = (row) => [...new Set([...row.cells.values()].filter((s) => s.now !== s.part && s.now !== null).map((s) => s.now))];
+  const priceDiffCell = (row) => {
+    if (!row || row.draft || row.lost) return { text: "", cls: "r auto" };
+    const was = replacedFrom(row);
+    if (was.length !== 1) return { text: "", cls: "r auto", title: was.length ? `現行の品番が ${was.length} つある（${was.join("・")}）` : null };
+    const [a, b] = [priceOf(row.part), priceOf(was[0])];
+    if (!a || !b) return { text: "", cls: "r auto" };
+    if (a.value === null || b.value === null) return { text: "単価待ち", cls: "r bad", title: "単価が分からない品番がある" };
+    const d = Number(a.value) - Number(b.value);
+    return { text: signed(d), cls: "r auto" + tone(d), title: `現行 ${was[0]} ${fmt(b.value)} → ${fmt(a.value)}` };
+  };
+  // 円未満は出さない（0 に見える小さい差だけ小数2桁まで）
+  const whole = (n) => (n === 0 || Math.abs(n) >= 0.5 ? Math.round(n) : n).toLocaleString("ja-JP", { maximumFractionDigits: 2 });
+  const wholeSigned = (n) => (n < 0 ? "−" : n > 0 ? "+" : "") + whole(Math.abs(n));
+  const INCOMPLETE = "不完全（単価の分からない部品・登録の無い費目などがある）";
+  // 下の結果の行: 製品ごとの材料費小計・製造原価（変えた後・現行）・差・年間台数・年間の影響。製品の値で、表の絞り込みとは関係ない
+  const footRows = () => {
+    const cols = parents();
+    if (!cols.length || !S.number) return [];
+    const busy = moneyBusy ? " stale" : "";
+    const num = (v) => (v === null || v === undefined ? null : Number(v));
+    const line = (text, value, strong = false) => [{ text, span: left, cls: "lab" + (strong ? " key" : "") },
+      ...cols.map((p, i) => {
+        const t = money.totals[p];
+        const cell = t ? value(t) : { text: "" };
+        return { ...cell, cls: `r${i === 0 ? " split" : ""}${strong ? " key" : ""}${busy} ${cell.cls || ""}`.trim() };
+      })];
+    const bad = (t, cell) => (t.incomplete ? { ...cell, cls: `${cell.cls || ""} bad`, title: [cell.title, INCOMPLETE].filter(Boolean).join("／") } : cell);
+    const diff = (t) => (num(t.after) === null || num(t.now) === null ? null : num(t.after) - num(t.now));
+    return [
+      line("材料費小計（全部の行）", (t) => bad(t, { text: num(t.material) === null ? "—" : whole(num(t.material)) })),
+      line("製造原価", (t) => bad(t, { text: num(t.after) === null ? "—" : whole(num(t.after)),
+        ...(t.own ? { cls: "own", title: "⑩費目変更で書き換えた値を含む" } : {}) }), true),
+      line("製造原価（現行）", (t) => ({ text: num(t.now) === null ? "—" : whole(num(t.now)) })),
+      line("差", (t) => {
+        const d = diff(t);
+        return bad(t, { text: d === null ? "—" : wholeSigned(d), cls: tone(d) });
+      }, true),
+      line("年間台数", (t) => (num(t.annual) === null ? { text: "未登録", cls: "bad" } : { text: fmt(t.annual) })),
+      line("年間の影響（千円）", (t) => {
+        const d = diff(t);
+        const v = d === null || num(t.annual) === null ? null : (d * num(t.annual)) / 1000;
+        return bad(t, { text: v === null ? "—" : wholeSigned(v), cls: tone(v) });
+      }, true),
+    ];
+  };
+  // 選んだ行の、替えた先と製品ごとの差（変えた後の数量 × 単価 − 現行の数量 × 現行の単価）
+  const moneyText = (row) => {
+    const moved = [...row.cells].filter(([, s]) => movedSlot(s));
+    if (!moved.length) return "";
+    const unit = (p) => (p && p.value !== null ? Number(p.value) : null);
+    const was = replacedFrom(row);
+    let head = "";
+    if (was.length === 1) {
+      const [a, b] = [unit(priceOf(row.part)), unit(priceOf(was[0]))];
+      head = `→ ${row.part} ${me.name(row.part)}　${b === null ? "—" : fmt(b)} → ${a === null ? "—" : fmt(a)}${a === null || b === null ? "" : `（${signed(a - b)}/個）`}`;
+    }
+    const each = moved.map(([parent, s]) => {
+      const a = Number(s.quantity) === 0 ? 0 : unit(priceOf(s.part));
+      const b = s.now === null || !s.before ? 0 : unit(priceOf(s.now));
+      return `${parent} ${a === null || b === null ? "単価待ち" : signed(Number(s.quantity) * a - Number(s.before ?? 0) * b)}`;
+    });
+    return [head, each.join("・")].filter(Boolean).join("　");
+  };
   // head・branch は足しかけの行に打った風船番号とサブ番号（balloon はその2つを合わせた箇所の印）
   const newDraft = (near) => ({ draft: true, balloon: "", head: "", branch: "", part: "", now: null, cells: new Map(), amounts: new Map(), after: near ? (near.draft ? near.after : keyOf(near)) : null });
   // 打ち替えは溜めて、changed() で1回に送る
@@ -93,7 +196,9 @@ async function rewriteScreen(main, cur, key = 8) {
   let amounts = new Map(); // 行 → 親 → 数量（空は現行に戻す）
   const model = {
     head: () => [{ text: "", cls: "slim" }, { text: "風船", cls: "c slim" }, { text: "サブ番号", cls: "c" }, "品番", "名称", "仕様", { text: "状態", cls: "slim" }, { text: "子", cls: "slim" },
+      ...(priced ? [{ text: "単価", cls: "r", title: "1個あたりの材料費" }, { text: "単価の差", cls: "r", title: "品番を替えた行だけ: 新しい単価 − 現行の単価" }] : []),
       ...parents().map(me.head)],
+    foot: priced ? () => footRows() : undefined,
     nRows: () => rows.length + (ro || !parents().length ? 0 : 1),
     nCols: () => left + parents().length,
     grow: ro ? undefined : () => {
@@ -122,6 +227,8 @@ async function rewriteScreen(main, cur, key = 8) {
       if (c === SPEC) return fit(me.spec(part), "clip narrow");
       if (c === STATE) return fit(me.state(part), "slim");
       if (c === LOWER) return fit(me.openCell(row), "slim");
+      if (c === PRICE) return priceCell(row);
+      if (c === PRICE_DIFF) return priceDiffCell(row);
       const parent = parents()[c - left];
       const edge = c === left ? " split" : "";
       if (!row) return { text: "", editable: !ro, cls: "r q" + edge };
@@ -191,7 +298,9 @@ async function rewriteScreen(main, cur, key = 8) {
       const unit = me.child ? "組立品" : "製品";
       const text = [...found].map(([code, counts]) => (code === null ? `現行には無い（${[...counts.values()].reduce((a, b) => a + b, 0)} ${unit}）`
         : `${code} ${me.name(code)}　数量 ${[...counts].map(([n, k]) => `${n}（${k} ${unit}）`).join("・")}`)).join("　／　");
-      fill(nowLine, el("b", {}, "選択行の現行　"), text ? `風船 ${balloonText(row.balloon)}${branchText(row.balloon) ? `　サブ番号 ${branchText(row.balloon)}` : ""}　${text}` : "");
+      const spent = priced && row && !row.draft ? moneyText(row) : "";
+      fill(nowLine, el("b", {}, "選択行の現行　"), text ? `風船 ${balloonText(row.balloon)}${branchText(row.balloon) ? `　サブ番号 ${branchText(row.balloon)}` : ""}　${text}` : "",
+        spent ? el("span", { class: "spent" }, spent) : null);
       rowBack.disabled = ro || !cells.some(movedSlot);
       allBack.disabled = ro || !moved;
     },
@@ -304,6 +413,7 @@ async function rewriteScreen(main, cur, key = 8) {
     if (await me.load(() => !!grid.editing)) {
       renamed.clear();
       settle();
+      moneyFor = null; // 打ち替えで単価と結果も変わる
       draw();
     } else late = true;
   };

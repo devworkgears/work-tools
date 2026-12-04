@@ -11,6 +11,7 @@
 
 zip の中:
     bom-cost/start.bat     --version を渡すとウィンドウの title に版を出す
+    bom-cost/excel.bat     品番の一覧のファイルを落とすと、構成と原価の Excel を出す（部品表は start.bat の画面で取り込んだ物）
     bom-cost/VERSION.txt   --version を渡したときだけ（版と commit の sha）
     bom-cost/python/   embeddable 版を展開したもの（._pth に ..\\app と ..\\lib を足す）
     bom-cost/app/bomcost/  .py・.js・.css はコメントと docstring を落とした物
@@ -62,6 +63,25 @@ def launcher(version: str | None = None) -> str:
 
 
 LAUNCHER = launcher()
+SHEET_LAUNCHER_NAME = "excel.bat"
+
+
+def sheet_launcher() -> str:
+    """excel.bat の中身: 品番の一覧のファイルを落とすと、構成と原価の Excel を出して開く。ASCII だけ・CRLF。
+    if の括弧の中の echo に「)」を書くと括弧が閉じるので、案内の文に括弧を使わない。"""
+    return "\r\n".join([
+        "@echo off",
+        "setlocal",
+        'set "HERE=%~dp0"',
+        'if "%~1"=="" (',
+        "  echo Drop a list of product codes - txt, csv or xlsx - onto this file.",
+        "  pause",
+        "  exit /b 1",
+        ")",
+        '"%HERE%python\\python.exe" -E -m bomcost.sheet --db "%HERE%data\\bom-cost.sqlite" "%~1"',
+        "if errorlevel 1 pause",
+        "",
+    ])
 
 
 def version_text(version: str, commit: str | None = None) -> str:
@@ -146,6 +166,7 @@ def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | No
     top = PurePosixPath(TOP)
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as out:
         out.writestr(str(top / LAUNCHER_NAME), launcher(version).encode("ascii"))
+        out.writestr(str(top / SHEET_LAUNCHER_NAME), sheet_launcher().encode("ascii"))
         if version is not None:
             out.writestr(str(top / "VERSION.txt"), version_text(version, commit).encode("ascii"))
 

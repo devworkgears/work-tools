@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Sequence
 from urllib.parse import quote
 
 from . import settings
@@ -51,6 +51,7 @@ from .study import (
     followers,
     own_rows,
     release_drift,
+    structure_money,
     variation_bases,
     variation_shortfalls,
     after_places,
@@ -79,10 +80,12 @@ BAD_FILL = "FDECEA"  # 要確認のセルの色（画面の --warn-bg と同じ�
 
 
 class SheetStyle(NamedTuple):
-    """Excel のシートの見た目。marks は (行, 列)（見出しを除いて 0 から）→ (色, メモ)、freeze は固定するセル。"""
+    """Excel のシートの見た目。marks は (行, 列)（見出しを除いて 0 から）→ (色, メモ)、freeze は固定するセル、
+    formats は (行, 列) → 数の書式（例 0.0%）。"""
 
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
     freeze: str = "A2"
+    formats: dict[tuple[int, int], str] = {}
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -308,6 +311,7 @@ class StudyApi:
             ("GET", r"/api/v2/structure", self.structure),
             ("POST", r"/api/v2/structure", self.edit_structure),
             ("POST", r"/api/v2/structure/needs", self.structure_needs),
+            ("POST", r"/api/v2/structure/money", self.money),
             ("GET", r"/api/v2/changes", self.changes),
             ("GET", r"/api/v2/own", self.own),
             ("PUT", r"/api/v2/own", self.put_own),
@@ -641,6 +645,22 @@ class StudyApi:
                                        numbers if isinstance(numbers, dict) else None)
         return self._json(result)
 
+    def money(self, params: dict[str, str], body: dict[str, Any]) -> "Response":
+        """⑧の単価の列と下の結果の行。products は出している製品（対象品番でない物は除く）。保存しない。
+
+        prices は直下の箇所に出てくる品番（変えた後と現行）→ {value: 1個あたりの材料費, full: 中の部品の材料費が全部分かるか}。
+        """
+        ws = self._ws(params)
+        plan = self._plan(params)
+        products = [p for p in dict.fromkeys(x for x in _list(body, "products") if isinstance(x, str)) if p in ws.targets]
+        found = structure(ws, plan, products)
+        codes = [c for lines in found.direct.values() for s in lines for c in (s.now, s.part) if c is not None]
+        got = structure_money(ws, plan, products, codes)
+        return self._json({
+            "prices": {c: {"value": _s(p.value), "full": p.full} for c, p in got["prices"].items()},
+            "totals": {p: {**t, **{k: _s(t[k]) for k in ("material", "after", "now", "annual")}} for p, t in got["totals"].items()},
+        })
+
     def structure_needs(self, params: dict[str, str], body: dict[str, Any]) -> "Response":
         """組立品の中の打ち替え（⑧の窓の inside か、一括置換の全階層の rows＝path の形）で新しく取る品番の候補。
         入れる前に画面で聞くために、何も書かずに返す。fresh が偽の物は、中身の同じ仮品番がもうあり、その品番を使う（聞かない）。"""
@@ -862,7 +882,7 @@ class StudyApi:
                "・".join(s["products"]), "・".join(s["problems"])] for s in summarize_changes(changes)]),
             ("構成変更（変えた行）", grid_head, *_grid_sheet([g for g in grid if g.moved])),
             ("構成変更（全部）", grid_head, *_grid_sheet(grid)),
-            ("計算条件", ["種類", "対象", "項目", "値", "備考"], heading + self._condition_rows(ws, plan)),
+            ("計算条件", ["種類", "対象", "項目", "値", "備考"], heading + self._condition_rows(ws, plan, self.store.imported_at())),
         ]
         inner = [[t.code, t.name, t.base, s["kind"], s["old"], s["old_name"], s["new"], s["new_name"], *split_balloon(d["balloon"]),
                   _num(d["before"]), _num(d["after"])]
@@ -879,46 +899,7 @@ class StudyApi:
         品番は1列にそろえ、数量（変更後）をその箇所のレベルの列（見出しは 1・2・…）に置く。
         """
         ws = self._ws(params)
-        found = structure(ws, self._plan(params), list(ws.targets))
-        items = ws.bom.items
-        nodes: list[dict[str, Any]] = []
-
-        def walk(product: str, parent: str, lines: list[Any], level: int, path: frozenset[str]) -> None:
-            for p in lines:
-                changed = p.lost or p.now != p.part or p.before != p.quantity
-                item = items.get(p.part)
-                nodes.append({"product": product, "product_name": items[product].name if product in items else None, "level": level,
-                              "parent": parent, "balloon": split_balloon(p.balloon), "part": p.part,
-                              "name": item.name if item else None, "spec": item.specification if item else None, "now": p.now,
-                              "before": p.before, "after": Decimal(0) if p.lost else p.quantity,
-                              "mark": "部品表に無い" if p.lost else "変更" if changed else None})
-                if not p.lost and p.part in found.inside and p.part not in path:  # 循環はたどらない
-                    walk(product, p.part, found.inside[p.part], level + 1, path | {p.part})
-
-        for product in ws.targets:
-            walk(product, product, found.direct.get(product, []), 1, frozenset({product}))
-        depth = max((n["level"] for n in nodes), default=1)
-        levels = [str(i) for i in range(1, depth + 1)]
-        rows = [[n["product"], n["product_name"], n["level"], n["parent"], *n["balloon"], n["part"], n["name"], n["spec"],
-                 n["now"], n["before"], *(n["after"] if i == n["level"] else None for i in range(1, depth + 1)), n["mark"]]
-                for n in nodes]
-        # 品目: 構成に出てくる品番を1行に1つ（出てきた順）。材料費と製造原価は1個あたり（画面の品番の右の列と同じ求め方）
-        calc = CostCalculator(ws.bom, CostHead.MATERIAL)
-        parts: list[list[Any]] = []
-        for code in dict.fromkeys(n["part"] for n in nodes):
-            item = items.get(code)
-            try:
-                material = calc.item_cost(code) if item else None
-            except ValueError:
-                material = None
-            manufacturing = (breakdown(material, registered_own(ws.bom, code), rates=ws.rates).value(CostHead.MANUFACTURING)
-                             if material is not None else None)
-            parts.append([code, item.name if item else None, item.specification if item else None, material, manufacturing])
-        return self._xlsx(f"構成_{ws.number}", [
-            ("構成", ["製品", "製品の名称", "レベル", "親品番", "風船", "サブ番号", "品番", "名称", "仕様", "現行の品番",
-                    "数量（現行）", *levels, "変更"], rows),
-            ("品目", ["品番", "名称", "仕様", "材料費", "製造原価"], parts),
-        ])
+        return self._xlsx(f"構成_{ws.number}", whole_structure(ws, self._plan(params)))
 
     def export_release_drift(self, params: dict[str, str]) -> "Response":
         """確定した版の時と今の部品表で、原価・構成・年間台数が違う所だけを Excel に出す。違いが無ければ same を返す。"""
@@ -938,11 +919,11 @@ class StudyApi:
         return self._xlsx(f"部品表の違い_{ws.number}_版{ws.version}", [s for s in sheets if s[2]])  # 違いの無いシートは出さない
 
     @staticmethod
-    def _condition_rows(ws: Workspace, plan: str) -> list[list[Any]]:
+    def _condition_rows(ws: Workspace, plan: str, imported: Mapping[str, str]) -> list[list[Any]]:
         rates = ws.use_rates()
         note = "版を取った時の率" if ws.rates else None
-        rows: list[list[Any]] = [["単価の時点", None, None, None, "時点は持っていない（取り込んだ原価の表の値で計算する）"],
-                                 ["率", None, "諸経費", rates.adjustment, note], ["率", None, "間接費", rates.indirect, note]]
+        rows = imported_rows(imported, ws.version)
+        rows += [["率", None, "諸経費", rates.adjustment, note], ["率", None, "間接費", rates.indirect, note]]
         for p in ws.targets:
             volume = ws.bom.volume(p)
             given = ws.conditions.get(p)
@@ -962,35 +943,103 @@ class StudyApi:
     def _xlsx(self, name: str, sheets: list[Sheet]) -> "Response":
         from .api import Response
 
-        openpyxl = load_openpyxl()
-        from openpyxl.comments import Comment
-        from openpyxl.styles import Alignment, PatternFill
-
-        wb = openpyxl.Workbook()
-        wb.remove(wb.active)
-        for title, header, rows, *style in sheets:
-            look = style[0] if style else SheetStyle()
-            sheet = wb.create_sheet(title)
-            for at, values in enumerate((header, *rows), 1):
-                values = [ILLEGAL.sub("", v) if isinstance(v, str) else v for v in values]
-                sheet.append(values)
-                # 「=」で始まる文字を式にしない。sheet[sheet.max_row] は呼ぶたびに全セルを数え直す（行の数の2乗で遅い）ので、番号で指す
-                for col, v in enumerate(values, 1):
-                    if isinstance(v, str):
-                        sheet.cell(row=at, column=col).data_type = "s"
-            for col, v in enumerate(header, 1):
-                if "\n" in v:  # 2段の見出しは折り返して見せる
-                    sheet.cell(row=1, column=col).alignment = Alignment(wrap_text=True, vertical="top")
-            for (row, col), (color, note) in look.marks.items():
-                cell = sheet.cell(row=row + 2, column=col + 1)
-                cell.fill = PatternFill("solid", fgColor=color)
-                if note:
-                    cell.comment = Comment(ILLEGAL.sub("", note), "")
-            sheet.freeze_panes = look.freeze
-        data = save_workbook(wb, {"金額（横持ち）": [1, 4], "金額（縦持ち）": [3], "計算条件": [1, 3]})
+        data = save_workbook(write_sheets(sheets), {"金額（横持ち）": [1, 4], "金額（縦持ち）": [3], "計算条件": [1, 3]})
         return Response(200, data, XLSX_TYPE,
                         {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
 
+
+def whole_structure(ws: Workspace, plan: str) -> list[Sheet]:
+    """対象品番の全部の構成（変えた後・全階層）を1行1箇所で（シート「構成」）、出てくる品番を1行に1つで（シート「品目」）。
+
+    構成は、品番を1列にそろえ、数量（変更後）をその箇所のレベルの列（見出しは 1・2・…）に置く。
+    """
+    found = structure(ws, plan, list(ws.targets))
+    items = ws.bom.items
+    nodes: list[dict[str, Any]] = []
+
+    def walk(product: str, parent: str, lines: list[Any], level: int, path: frozenset[str]) -> None:
+        for p in lines:
+            changed = p.lost or p.now != p.part or p.before != p.quantity
+            item = items.get(p.part)
+            nodes.append({"product": product, "product_name": items[product].name if product in items else None, "level": level,
+                          "parent": parent, "balloon": split_balloon(p.balloon), "part": p.part,
+                          "name": item.name if item else None, "spec": item.specification if item else None, "now": p.now,
+                          "before": p.before, "after": Decimal(0) if p.lost else p.quantity,
+                          "mark": "部品表に無い" if p.lost else "変更" if changed else None})
+            if not p.lost and p.part in found.inside and p.part not in path:  # 循環はたどらない
+                walk(product, p.part, found.inside[p.part], level + 1, path | {p.part})
+
+    for product in ws.targets:
+        walk(product, product, found.direct.get(product, []), 1, frozenset({product}))
+    depth = max((n["level"] for n in nodes), default=1)
+    levels = [str(i) for i in range(1, depth + 1)]
+    rows = [[n["product"], n["product_name"], n["level"], n["parent"], *n["balloon"], n["part"], n["name"], n["spec"],
+             n["now"], n["before"], *(n["after"] if i == n["level"] else None for i in range(1, depth + 1)), n["mark"]]
+            for n in nodes]
+    # 品目: 構成に出てくる品番を1行に1つ（出てきた順）。材料費と製造原価は1個あたり（画面の品番の右の列と同じ求め方）
+    calc = CostCalculator(ws.bom, CostHead.MATERIAL)
+    parts: list[list[Any]] = []
+    for code in dict.fromkeys(n["part"] for n in nodes):
+        item = items.get(code)
+        try:
+            material = calc.item_cost(code) if item else None
+        except ValueError:
+            material = None
+        manufacturing = (breakdown(material, registered_own(ws.bom, code), rates=ws.rates).value(CostHead.MANUFACTURING)
+                         if material is not None else None)
+        parts.append([code, item.name if item else None, item.specification if item else None, material, manufacturing])
+    return [
+        ("構成", ["製品", "製品の名称", "レベル", "親品番", "風船", "サブ番号", "品番", "名称", "仕様", "現行の品番",
+                "数量（現行）", *levels, "変更"], rows),
+        ("品目", ["品番", "名称", "仕様", "材料費", "製造原価"], parts),
+    ]
+
+
+class Formula(str):
+    """Excel に式のまま書く文字（「=」で始まる）。ただの文字は「=」で始まっても式にしない。"""
+
+
+def write_sheets(sheets: Sequence[Sheet]) -> Any:
+    """シートの並びをブックにする（見出しの読み替えは save_workbook がする）。"""
+    openpyxl = load_openpyxl()
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, PatternFill
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for title, header, rows, *style in sheets:
+        look = style[0] if style else SheetStyle()
+        sheet = wb.create_sheet(title)
+        for at, values in enumerate((header, *rows), 1):
+            values = [v if isinstance(v, Formula) else ILLEGAL.sub("", v) if isinstance(v, str) else v for v in values]
+            sheet.append(values)
+            # 「=」で始まる文字を式にしない（式は Formula だけ）。sheet[sheet.max_row] は呼ぶたびに全セルを数え直す（行の数の2乗で遅い）ので、番号で指す
+            for col, v in enumerate(values, 1):
+                if isinstance(v, str) and not isinstance(v, Formula):
+                    sheet.cell(row=at, column=col).data_type = "s"
+        for col, v in enumerate(header, 1):
+            if "\n" in v:  # 2段の見出しは折り返して見せる
+                sheet.cell(row=1, column=col).alignment = Alignment(wrap_text=True, vertical="top")
+        for (row, col), (color, note) in look.marks.items():
+            cell = sheet.cell(row=row + 2, column=col + 1)
+            cell.fill = PatternFill("solid", fgColor=color)
+            if note:
+                cell.comment = Comment(ILLEGAL.sub("", note), "")
+        for (row, col), form in look.formats.items():
+            sheet.cell(row=row + 2, column=col + 1).number_format = form
+        sheet.freeze_panes = look.freeze
+    return wb
+
+
+IMPORTED_KINDS = (("cost", "原価"), ("bom_line", "構成"), ("item", "品目"), ("volume", "年間台数"))
+
+
+def imported_rows(imported: Mapping[str, str], version: int | None = None) -> list[list[Any]]:
+    """計算条件の「取り込んだ日時」の行（種類・対象・項目・値・備考）。版を開いている時は、版を取った時の部品表で計算する。"""
+    if version is not None:
+        return [["取り込んだ日時", None, "部品表", None, f"版{version}を取った時の部品表で計算する"]]
+    return [["取り込んだ日時", None, name, imported.get(kind), None if kind in imported else "取り込んでいない"]
+            for kind, name in IMPORTED_KINDS]
 
 
 def _percent(diff: Decimal | None, now: Decimal | None) -> Decimal | None:
@@ -1013,14 +1062,15 @@ class GridRow(NamedTuple):
 GRID_LEFT = ["風船", "サブ番号", "品番", "名称", "仕様", "状態"]
 
 
-def _rewrite_grid(ws: Workspace, plan: str) -> tuple[list[str], list[GridRow]]:
-    """⑧ 構成変更の画面と同じ形の表: 対象品番のうちバリエーションでない製品を横に並べ、その直下の1階層を出す。
+def _rewrite_grid(ws: Workspace, plan: str, products: Sequence[str] | None = None) -> tuple[list[str], list[GridRow]]:
+    """⑧ 構成変更の画面と同じ形の表: 対象品番のうちバリエーションでない製品（products を渡せばその製品）を横に並べ、その直下の1階層を出す。
 
     行の組み方と並びは画面と同じ（風船番号と変えた後の品番ごと。同じ製品の同じ箇所に同じ品番が2つあれば行を分け、
     現行の品番が無くなった箇所も出す）。セルは変えた後の数量で、変えたセルには色と、現行の値のメモを付ける。
     """
-    variations = variation_bases(ws)
-    products = [p for p in ws.targets if p not in variations]
+    if products is None:
+        variations = variation_bases(ws)
+        products = [p for p in ws.targets if p not in variations]
     found = structure(ws, plan, products)
     items = ws.bom.items
     grouped: dict[tuple[Any, ...], dict[str, Any]] = {}
