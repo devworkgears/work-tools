@@ -86,6 +86,7 @@ class SheetStyle(NamedTuple):
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
     freeze: str = "A2"
     formats: dict[tuple[int, int], str] = {}
+    autofilter: bool = False  # 見出しの行にフィルタを付ける
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -915,19 +916,20 @@ class StudyApi:
 
     def export_rollup_check(self, params: dict[str, str]) -> "Response":
         """積上げの確かめ: 製品ごとに、直下から積み上げた原価と、製品として登録された原価を並べる（データが足りているかを見る試し）。"""
-        from .rollcheck import check_rows
+        from .rollcheck import check_rows, summary_rows
 
         bom = self.store.load_bom()
         if not bom.items:
             raise ValueError("部品表が入っていません")
         head, rows = check_rows(bom)
+        summary_head, summary = summary_rows(head, rows)
         rates = settings.rates()
         conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
                       *imported_rows(self.store.imported_at()),
                       ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
-        freeze = SheetStyle(freeze="E2")
         return self._xlsx(f"積上げの確かめ_{datetime.now():%Y%m%d-%H%M%S}",
-                          [("積上げの確かめ", head, rows, freeze), ("計算条件", ["種類", "対象", "項目", "値", "備考"], conditions)])
+                          [("集計", summary_head, summary), ("明細", head, rows, SheetStyle(freeze="E2", autofilter=True)),
+                           ("計算条件", ["種類", "対象", "項目", "値", "備考"], conditions)])
 
     def export_release_drift(self, params: dict[str, str]) -> "Response":
         """確定した版の時と今の部品表で、原価・構成・年間台数が違う所だけを Excel に出す。違いが無ければ same を返す。"""
@@ -1056,6 +1058,8 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
         for (row, col), form in look.formats.items():
             sheet.cell(row=row + 2, column=col + 1).number_format = form
         sheet.freeze_panes = look.freeze
+        if look.autofilter:
+            sheet.auto_filter.ref = sheet.dimensions
     return wb
 
 

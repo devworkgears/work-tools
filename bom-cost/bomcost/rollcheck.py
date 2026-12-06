@@ -68,6 +68,25 @@ def check_rows(bom: Version) -> tuple[list[str], list[list[Any]]]:
                    else MISMATCH if off else MATCH)
         item = bom.items.get(product)
         rows.append([verdict, product, item.name if item else None, "・".join(off) or None, *values])
-    order = {MISMATCH: 0, INCOMPLETE: 1, NO_REGISTERED: 2, MATCH: 3}
-    rows.sort(key=lambda r: (order[r[0]], r[1]))
+    rows.sort(key=lambda r: (ORDER[r[0]], r[1]))
     return head, rows
+
+
+ORDER = {MISMATCH: 0, INCOMPLETE: 1, NO_REGISTERED: 2, MATCH: 3}
+
+
+def summary_rows(head: list[str], rows: list[list[Any]]) -> tuple[list[str], list[list[Any]]]:
+    """集計: 判定ごとの件数と、合わない製品のずれた費目の組ごとの件数。製造原価の差の幅を添える。"""
+    diff_at = head.index(f"{Head.MANUFACTURING.value}（差）")
+
+    def line(kind: str, label: str, diffs: list[Decimal | None]) -> list[Any]:
+        known = [d for d in diffs if d is not None]
+        return [kind, label, len(diffs), min(known) if known else None, max(known) if known else None]
+
+    out = [line("判定", verdict, [r[diff_at] for r in rows if r[0] == verdict]) for verdict in ORDER]
+    combos: dict[str, list[Decimal | None]] = {}
+    for r in rows:
+        if r[0] == MISMATCH:
+            combos.setdefault(r[3], []).append(r[diff_at])
+    out += [line("ずれた費目", label, diffs) for label, diffs in sorted(combos.items(), key=lambda c: -len(c[1]))]
+    return ["区分", "中身", "件数", "製造原価の差（最小）", "製造原価の差（最大）"], out

@@ -11,7 +11,7 @@ from bomcost.api import Api
 from bomcost.formula import Head, breakdown, registered_own
 from bomcost.importer import load_openpyxl
 from bomcost.model import BomLine, CostHead, CostRow, Item
-from bomcost.rollcheck import check_rows, rollup
+from bomcost.rollcheck import check_rows, rollup, summary_rows
 from bomcost.store import Store
 from bomcost.study import Prices, StudyStore
 
@@ -48,6 +48,12 @@ class Rollup(unittest.TestCase):
         self.assertNotIn("U", got)  # 比べるのは製品だけ
         manufacturing = head.index("製造原価（差）")
         self.assertEqual(rows[0][manufacturing], rows[0][manufacturing - 2] - 1)  # 差＝積上げ − 登録
+        _, summary = summary_rows(head, rows)
+        counts = {(r[0], r[1]): r[2] for r in summary}
+        self.assertEqual(counts[("判定", "合わない")], 1)
+        self.assertEqual(counts[("判定", "合う")], 1)
+        self.assertEqual(counts[("ずれた費目", "製造原価")], 1)
+        self.assertEqual([r[0] for r in summary][:4], ["判定"] * 4)  # 判定の件数が先、ずれた費目の組が後
 
 
 class Export(unittest.TestCase):
@@ -59,8 +65,9 @@ class Export(unittest.TestCase):
         r = api.handle("GET", "/api/v2/export/rollup-check", "", b"")
         self.assertEqual(r.status, 200, r.body[:200])
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["積上げの確かめ", "計算条件"])
-        self.assertEqual(book["積上げの確かめ"]["B1"].value, "品番")
+        self.assertEqual(book.sheetnames, ["集計", "明細", "計算条件"])
+        self.assertEqual(book["明細"]["B1"].value, "品番")
+        self.assertTrue(book["明細"].auto_filter.ref)
 
     def test_an_empty_bom_is_refused(self) -> None:
         store = Store(":memory:")
