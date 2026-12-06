@@ -204,6 +204,9 @@ function conflictTable(conflicts) {
 }
 
 // ファイルを選ぶ → シートと表を選ぶ → 列の対応を確かめる → 一覧に加える → 確認 → 決定
+// ［積上げの確かめ］（データが足りているかを見る試し）を取込の窓に出すか
+const SHOW_ROLLUP_CHECK = true;
+
 async function importDialog(after) {
   const file = el("input", { type: "file", accept: ".csv,.xlsx,.xlsm" });
   const sheet = el("select", { class: "in" });
@@ -358,6 +361,10 @@ async function importDialog(after) {
   ], [
     status.samples ? el("button", { class: "btn", onclick: () => work("取り込んでいます", () => api("POST", "/api/v2/bom/import", {}, { sample: true })).then(finish, fail) }, "見本") : null,
     el("button", { class: "btn", onclick: clearBom }, "消す"),
+    SHOW_ROLLUP_CHECK ? el("button", {
+      class: "btn", title: "製品ごとに、直下の部品から積み上げた原価と、製品として登録された原価を並べた Excel を出す",
+      onclick: () => work("Excel を作っています", () => download("/api/v2/export/rollup-check", {}, "積上げの確かめ.xlsx")).catch(fail),
+    }, "積上げの確かめ") : null,
     el("span", { class: "sp" }),
     checkButton,
     el("button", { class: "btn", onclick: () => d.close() }, "閉じる"),

@@ -328,6 +328,7 @@ class StudyApi:
             ("GET", r"/api/v2/export/structure", self.export_structure),
             ("GET", r"/api/v2/export/release-drift", self.export_release_drift),
             ("POST", r"/api/v2/export/sheet", self.export_sheet),
+            ("GET", r"/api/v2/export/rollup-check", self.export_rollup_check),
         ]
 
     def _json(self, data: Any) -> "Response":
@@ -911,6 +912,22 @@ class StudyApi:
         if not codes:
             raise ValueError("品番を選んでください")
         return self._xlsx(f"構成原価_{datetime.now():%Y%m%d-%H%M%S}", build(self.store, codes, "品番検索"))
+
+    def export_rollup_check(self, params: dict[str, str]) -> "Response":
+        """積上げの確かめ: 製品ごとに、直下から積み上げた原価と、製品として登録された原価を並べる（データが足りているかを見る試し）。"""
+        from .rollcheck import check_rows
+
+        bom = self.store.load_bom()
+        if not bom.items:
+            raise ValueError("部品表が入っていません")
+        head, rows = check_rows(bom)
+        rates = settings.rates()
+        conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
+                      *imported_rows(self.store.imported_at()),
+                      ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
+        freeze = SheetStyle(freeze="E2")
+        return self._xlsx(f"積上げの確かめ_{datetime.now():%Y%m%d-%H%M%S}",
+                          [("積上げの確かめ", head, rows, freeze), ("計算条件", ["種類", "対象", "項目", "値", "備考"], conditions)])
 
     def export_release_drift(self, params: dict[str, str]) -> "Response":
         """確定した版の時と今の部品表で、原価・構成・年間台数が違う所だけを Excel に出す。違いが無ければ same を返す。"""
