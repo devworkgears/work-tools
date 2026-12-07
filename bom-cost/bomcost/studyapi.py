@@ -87,6 +87,7 @@ class SheetStyle(NamedTuple):
     freeze: str = "A2"
     formats: dict[tuple[int, int], str] = {}
     autofilter: bool = False  # 見出しの行にフィルタを付ける
+    rules: list[tuple[str, str, str]] = []  # 条件付き書式 (範囲, 式, 色)。式が真のセルに色を付ける
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -1033,6 +1034,7 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
     """シートの並びをブックにする（見出しの読み替えは save_workbook がする）。"""
     openpyxl = load_openpyxl()
     from openpyxl.comments import Comment
+    from openpyxl.formatting.rule import FormulaRule
     from openpyxl.styles import Alignment, PatternFill
 
     wb = openpyxl.Workbook()
@@ -1060,6 +1062,8 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
         sheet.freeze_panes = look.freeze
         if look.autofilter:
             sheet.auto_filter.ref = sheet.dimensions
+        for area, formula, color in look.rules:
+            sheet.conditional_formatting.add(area, FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor=color, bgColor=color)))
     return wb
 
 
