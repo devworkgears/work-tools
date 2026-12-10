@@ -152,6 +152,17 @@ class Build(unittest.TestCase):
         rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in sheet.conditional_formatting._cf_rules.items()}
         self.assertEqual(rules[f"K2:L{last}"], [f"AND($M2<>\"\",K2<>INDEX('現行'!K:K,$M2))", 'AND($M2="",K2<>"")'])
 
+    def test_the_current_values_are_grey_and_the_totals_stand_out(self) -> None:
+        # 比べる元（品番（現行）・単価（現行）・現行の列）は灰色、合計の行は太字、金額は桁区切りで負を赤
+        book = self.book()
+        for name, refs in (("構成と原価", ("C", "H", "M")), ("構成と原価（2列）", ("C", "H", "K", "M"))):
+            sheet = book[name]
+            cells = {sheet.cell(row=r, column=5).value: r for r in range(2, sheet.max_row + 1)}
+            self.assertEqual({c for c in "ABCDEFGHIJKLMN" if sheet[f"{c}2"].fill.fgColor.rgb.endswith("F2F2F2")}, set(refs), name)
+            self.assertTrue(sheet["A1"].font.bold)
+            self.assertTrue(sheet.cell(row=cells["製造原価"], column=5).font.bold)
+            self.assertEqual(sheet["I2"].number_format, "#,##0.00;[Red]-#,##0.00")
+
     def test_the_two_column_form_puts_the_current_quantity_beside_and_folds_it(self) -> None:
         book = self.book()
         sheet = book["構成と原価（2列）"]

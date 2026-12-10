@@ -24,7 +24,7 @@ import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from . import settings
 from .formula import Head, breakdown, registered_own
@@ -40,6 +40,15 @@ PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
 GRID, GRID_PAIR = "構成と原価", "構成と原価（2列）"  # 数量の打ち替えを、隠したシートと比べて見せる形と、現行の列と並べて見せる形
 NOW_SHEET = "現行"  # 構成と原価の格子の、打ち替える前の写し（隠す）
+# 見た目: 見出しは濃い色、比べる元（現行）は灰色、式で出す所は薄い青、合計の行は少し濃い青。打つ所は白
+HEAD_FILL, HEAD_REF_FILL = "3B4A5A", "7F8C99"
+REF_FILL, REF_FONT = "F2F2F2", "7F7F7F"
+CALC_FILL, TOTAL_FILL = "EEF3F8", "DCE6F1"
+LINE, SPLIT = "BFBFBF", "595959"
+MONEY = "#,##0.00;[Red]-#,##0.00"
+TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い線を引いて濃くする行
+RESULTS = ("差", "年間の影響")  # 太字にする行
+WIDTHS = [6, 8, 14, 14, 26, 18, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
 
 
 def read_codes(path: Path) -> list[str]:
@@ -235,8 +244,61 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         shown = [*shown, "現行の行"]
         fold = [_column(key + 1)]
     names = [*head[:CODE], "品番（現行）", *head[CODE:grid_left], *PRICE_COLUMNS, *shown]
-    style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold)
+    refs = {CODE, left, *([c - 1 for c in at_col] if pair else [key])}  # 比べる元（現行）の列
+    splits = {left, first, *([c - 1 for c in at_col] if pair else [])}  # 左に太い線を引く列（まとまりの境）
+    paint = _painter(total, bottom, refs, splits, left, at_col, {at_row[n]: n for n in labels})
+    style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold, paint=paint)
     return ((GRID_PAIR if pair else GRID), names, rows, style), grid_rows
+
+
+def _painter(total: int, bottom: int, refs: set[int], splits: set[int], left: int, at_col: list[int],
+             foot: dict[int, str]) -> Callable[[Any], None]:
+    """構成と原価のシートの色・罫線・数の書式・幅。列は 0 から、行は Excel の行番号。"""
+
+    def paint(sheet: Any) -> None:
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+        def fill(color: str) -> Any:
+            return PatternFill("solid", fgColor=color)
+
+        thin, split = Side(style="thin", color=LINE), Side(style="medium", color=SPLIT)
+        borders = {c: Border(left=split if c in splits else thin, right=thin, top=thin, bottom=thin) for c in range(total)}
+        top_borders = {c: Border(left=split if c in splits else thin, right=thin, top=split, bottom=thin) for c in range(total)}
+        head_font, ref_font, bold = Font(bold=True, color="FFFFFF"), Font(color=REF_FONT), Font(bold=True)
+        head_fill, head_ref, ref_fill = fill(HEAD_FILL), fill(HEAD_REF_FILL), fill(REF_FILL)
+        calc_fill, total_fill = fill(CALC_FILL), fill(TOTAL_FILL)
+        money = {left, left + 1, left + 2}
+        for c in range(total):
+            cell = sheet.cell(row=1, column=c + 1)
+            cell.fill, cell.font, cell.border = head_ref if c in refs else head_fill, head_font, borders[c]
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        sheet.row_dimensions[1].height = 45
+        for r in range(2, bottom + 1):
+            for c in range(total):
+                cell = sheet.cell(row=r, column=c + 1)
+                cell.border = borders[c]
+                if c in refs:
+                    cell.fill, cell.font = ref_fill, ref_font
+                elif c == left + 2:
+                    cell.fill = calc_fill
+                if c in money:
+                    cell.number_format = MONEY
+        name = CODE + 2  # 費目の名前を置く名称の列
+        for r, label in foot.items():
+            strong = label in TOTALS
+            cells = [name, *at_col]
+            for c in cells:
+                cell = sheet.cell(row=r, column=c + 1)
+                cell.border = top_borders[c] if strong else borders[c]
+                cell.fill = total_fill if strong else calc_fill
+                if strong or label in RESULTS or c == name:
+                    cell.font = bold
+                if c != name:
+                    cell.number_format = "#,##0" if label == "年間台数" else MONEY
+        for c in range(total):
+            sheet.column_dimensions[_column(c + 1)].width = WIDTHS[c] if c < len(WIDTHS) else 12
+
+    return paint
 
 
 def default_out(source: Path) -> Path:

@@ -90,6 +90,7 @@ class SheetStyle(NamedTuple):
     rules: list[tuple[str, str, str]] = []  # 条件付き書式 (範囲, 式, 色)。式が真のセルに色を付ける
     fold: list[str] = []  # 畳んでおく列（A・B…）。Excel の［+］で開ける
     hidden: bool = False  # シートを隠す
+    paint: Callable[[Any], None] | None = None  # 行を書いた後、marks の前にシート（openpyxl）を受けて色・罫線・幅を付ける
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -1054,6 +1055,8 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
         for col, v in enumerate(header, 1):
             if "\n" in v:  # 2段の見出しは折り返して見せる
                 sheet.cell(row=1, column=col).alignment = Alignment(wrap_text=True, vertical="top")
+        if look.paint:
+            look.paint(sheet)
         for (row, col), (color, note) in look.marks.items():
             cell = sheet.cell(row=row + 2, column=col + 1)
             cell.fill = PatternFill("solid", fgColor=color)
