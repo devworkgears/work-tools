@@ -50,7 +50,7 @@ LINE, SPLIT = "BFBFBF", "595959"
 MONEY = "#,##0.00;[Red]-#,##0.00"
 TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い線を引いて濃くする行
 RESULTS = ("差", "年間の影響")  # 太字にする行
-WIDTHS = [6, 8, 14, 14, 26, 18, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
+WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
 
 
 def read_codes(path: Path) -> list[str]:
@@ -115,7 +115,8 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
         sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], flat]
         now_sheet = [(name, g[1], [[None if isinstance(v, Formula) else v for v in r] for r in found], SheetStyle(hidden=True))
                      for name, g, found in ((NOW_SHEET, grid, grid_rows), (NOW_FLAT, flat, flat_rows))]
-        sheets += [("構成（全階層）" if name == "構成" else name, head, rows) for name, head, rows in whole_structure(ws, PLAN)]
+        for name, head, rows in whole_structure(ws, PLAN):
+            sheets += _item_sheets(ws, products, rates, rows) if name == "品目" else [("構成（全階層）", head, rows)]
     conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
                   ["出力", None, "品番の一覧", source or None, None],
                   *imported_rows(store.imported_at()),
@@ -142,6 +143,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     if not balloon:
         head, grid = _without_balloon(head, grid)
     code = CODE if balloon else CODE - 2  # 品番（現行）の列（0 から）
+    head, grid = _with_stuff(ws, head, grid, code)
     prices = Prices(ws.bom)
     grid_left = len(head) - len(products)  # 格子の左の列（風船〜状態）の数
     left = grid_left + 1  # 品番（現行）の列を足した数
@@ -259,6 +261,33 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold, paint=paint)
     title = GRID_PAIR if pair else GRID if balloon else GRID_FLAT
     return (title, names, rows, style), grid_rows
+
+
+ITEM_HEAD = ["品番", "名称", "仕様", "材料", "最終見積日", "年間台数", "材料費", "製造原価"]
+
+
+def _item_sheets(ws: Workspace, products: list[str], rates: settings.Rates, parts: list[list[Any]]) -> list[Sheet]:
+    """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・材料費・製造原価）。"""
+    def extra(code: str) -> list[Any]:
+        return [ws.attribute(code, "stuff") or None, ws.attribute(code, "quoted") or None, annual_of(ws, code)]
+
+    prices = Prices(ws.bom)
+    made = []
+    for p in products:
+        item = ws.bom.items[p]
+        material = prices.of(p).value
+        now = None if material is None else breakdown(material, registered_own(ws.bom, p), rates=rates).value(Head.MANUFACTURING)
+        made.append([p, item.name, item.specification or None, *extra(p), material, now])
+    bought = [[code, name, spec or None, *extra(code), material, now] for code, name, spec, material, now in parts]
+    return [("品目（製品）", ITEM_HEAD, made), ("品目（部品）", ITEM_HEAD, bought)]
+
+
+def _with_stuff(ws: Workspace, head: list[str], grid: list[Any], code: int) -> tuple[list[str], list[Any]]:
+    """仕様の右に、品目の材料の列を足す（製品・組立品は空の見込み）。code は品番の列（0 から）。"""
+    at = head.index("仕様") + 1
+    rows = [g._replace(values=[*g.values[:at], ws.attribute(g.values[code], "stuff") or None, *g.values[at:]],
+                       marks={(c + 1 if c >= at else c): m for c, m in g.marks.items()}) for g in grid]
+    return [*head[:at], "材料", *head[at:]], rows
 
 
 def _without_balloon(head: list[str], grid: list[Any]) -> tuple[list[str], list[Any]]:
