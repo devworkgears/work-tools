@@ -88,6 +88,8 @@ class SheetStyle(NamedTuple):
     formats: dict[tuple[int, int], str] = {}
     autofilter: bool = False  # 見出しの行にフィルタを付ける
     rules: list[tuple[str, str, str]] = []  # 条件付き書式 (範囲, 式, 色)。式が真のセルに色を付ける
+    fold: list[str] = []  # 畳んでおく列（A・B…）。Excel の［+］で開ける
+    hidden: bool = False  # シートを隠す
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -1064,6 +1066,10 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
             sheet.auto_filter.ref = sheet.dimensions
         for area, formula, color in look.rules:
             sheet.conditional_formatting.add(area, FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor=color, bgColor=color)))
+        for letter in look.fold:
+            sheet.column_dimensions.group(letter, letter, hidden=True)
+        if look.hidden:
+            sheet.sheet_state = "hidden"
     return wb
 
 

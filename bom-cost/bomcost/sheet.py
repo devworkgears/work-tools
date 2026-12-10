@@ -7,10 +7,12 @@
 部品表は画面の取り込みで入れた物を読むだけ。出す Excel のシート:
     構成と原価   ⑧の形（風船・品番（現行）・品番・名称…・単価・製品ごとの数量）。品番・単価を打ち替えると色が付く。
                  下の材料費小計は ERP の製品の材料費を正にし、単価 × 数量の縦の合計（積上げ）の打ち替えた分だけ足す。
-                 そこから製造原価・現行との差・年間の影響までを式で出す
+                 そこから製造原価・現行との差・年間の影響までを式で出す。数量を打ち替えると、隠したシート（現行）と比べて色が付く
+    構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は畳んである）
     構成・品目   全階層の構成と、出てくる品番（画面の［構成Excel］と同じ）
     計算条件     出力日時・取り込んだ日時・率・年間台数の出どころ
     確認         見つからない品番・単価の分からない部品・登録の無い費目など
+    現行         構成と原価の格子の、出した時の写し（隠したシート）
 """
 
 import argparse
@@ -36,6 +38,8 @@ PERCENT = "0.0%"
 # 構成と原価のシートで、左の列（風船〜状態）の後ろに足す列
 PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
+GRID, GRID_PAIR = "構成と原価", "構成と原価（2列）"  # 数量の打ち替えを、隠したシートと比べて見せる形と、現行の列と並べて見せる形
+NOW_SHEET = "現行"  # 構成と原価の格子の、打ち替える前の写し（隠す）
 
 
 def read_codes(path: Path) -> list[str]:
@@ -93,8 +97,12 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
                    changes=[], conditions={}, bom=bom, attributes=store.load_attributes())
     rates = ws.use_rates()
     sheets: list[Sheet] = []
+    now_sheet: list[Sheet] = []
     if products:
-        sheets.append(_grid(ws, products, rates, checks))
+        grid, grid_rows = _grid(ws, products, rates, checks)
+        sheets += [grid, _grid(ws, products, rates, [], pair=True)[0]]
+        now_sheet = [(NOW_SHEET, grid[1], [[None if isinstance(v, Formula) else v for v in r] for r in grid_rows],
+                      SheetStyle(hidden=True))]
         sheets += [("構成（全階層）" if name == "構成" else name, head, rows) for name, head, rows in whole_structure(ws, PLAN)]
     conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
                   ["出力", None, "品番の一覧", source or None, None],
@@ -105,16 +113,25 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
         conditions.append(["年間台数", p, None, annual, "部品表" if annual is not None else "未登録"])
     sheets.append(("計算条件", ["種類", "対象", "項目", "値", "備考"], conditions))
     sheets.append(("確認", ["種類", "品番", "内容"], checks or [["なし", None, "確かめることはありません"]]))
-    return sheets
+    return sheets + now_sheet
 
 
-def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: list[list[Any]]) -> Sheet:
-    """構成と原価のシート。上は⑧の形の格子（単価の列を足す）、下は製品ごとの費目を式で積む。"""
+def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: list[list[Any]],
+          pair: bool = False) -> tuple[Sheet, list[list[Any]]]:
+    """構成と原価のシートと、格子の行（下の行を除く）。上は⑧の形の格子（単価の列を足す）、下は製品ごとの費目を式で積む。
+
+    数量の打ち替えの見せ方は2通り。pair が偽なら製品ごとに1列で、隠したシート（現行）の同じ行と比べて色を付ける
+    （行の位置は右端の畳んだ列が持つので、行を足しても並べ替えてもずれない。足した行は数量に色）。
+    pair が真なら製品ごとに現行と変更後の2列を並べ、現行の列は畳んでおく。
+    """
     head, grid = _rewrite_grid(ws, PLAN, products)
     prices = Prices(ws.bom)
     grid_left = len(GRID_LEFT)  # 格子の左の列（風船〜状態）の数
     left = grid_left + 1  # 品番（現行）の列を足した数
     first = left + len(PRICE_COLUMNS)  # 製品の列の始まり（0 から）
+    width = 2 if pair else 1  # 製品1つの列の数
+    at_col = [first + i * width + width - 1 for i in range(len(products))]  # 製品ごとの、打つ列（0 から）
+    key = first + len(products) * width  # pair が偽の時の、現行の行の番号の列（0 から）
     code_now_col, code_col = _column(CODE + 1), _column(CODE + 2)  # 品番（現行）・品番の列の名前
     price_col, now_col = _column(left + 2), _column(left + 1)  # 単価・単価（現行）の列の名前
     top, bottom = 2, len(grid) + 1  # 格子の行（Excel の行番号）
@@ -128,12 +145,14 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         value = None if price is None else price.value
         r = at + top
         diff = Formula(f'=IF(OR({now_col}{r}="",{price_col}{r}="",{now_col}{r}={price_col}{r}),"",{price_col}{r}-{now_col}{r})')
-        rows.append([*g.values[:CODE + 1], *g.values[CODE:grid_left], value, value, diff, *g.values[grid_left:]])
-        for i, q in enumerate(g.values[grid_left:]):
+        quantities = g.values[grid_left:]
+        cells = [q for q in quantities for _ in range(width)] + ([] if pair else [r])
+        rows.append([*g.values[:CODE + 1], *g.values[CODE:grid_left], value, value, diff, *cells])
+        for i, q in enumerate(quantities):
             if value is not None and q:
                 built_now[i] += value * Decimal(str(q))
         for col, mark in g.marks.items():
-            marks[(at, col if col < CODE else col + 1 if col < grid_left else col + 1 + len(PRICE_COLUMNS))] = mark
+            marks[(at, col if col < CODE else col + 1 if col < grid_left else at_col[col - grid_left])] = mark
         if price is None or price.value is None or not price.full:
             note = "単価が分からない（0 として足す）" if value is None else "中に単価の分からない部品がある"
             for col in (left, left + 1):
@@ -143,6 +162,15 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     # 品番・単価を打ち替えると、その行のセルに色が付く（Excel の条件付き書式）
     rules = [(f"{code_col}{top}:{code_col}{bottom}", f'AND(${code_now_col}{top}<>"",${code_col}{top}<>${code_now_col}{top})', OWN_FILL),
              (f"{price_col}{top}:{price_col}{bottom}", f'AND(${now_col}{top}<>"",${price_col}{top}<>${now_col}{top})', OWN_FILL)]
+    # 数量を打ち替えると色が付く
+    if products and pair:
+        for c in at_col:
+            new, old = _column(c + 1), _column(c)
+            rules.append((f"{new}{top}:{new}{bottom}", f"{new}{top}<>{old}{top}", OWN_FILL))
+    elif products:
+        p1, pn, k = _column(first + 1), _column(first + len(products)), _column(key + 1)
+        rules += [(f"{p1}{top}:{pn}{bottom}", f"AND(${k}{top}<>\"\",{p1}{top}<>INDEX('{NOW_SHEET}'!{p1}:{p1},${k}{top}))", OWN_FILL),
+                  (f"{p1}{top}:{pn}{bottom}", f'AND(${k}{top}="",{p1}{top}<>"")', OWN_FILL)]
     for part, users in unknown.items():
         checks.append(["単価が分からない" if prices.of(part).value is None else "単価の一部が分からない", part,
                        "使う製品: " + "・".join(dict.fromkeys(users))])
@@ -152,15 +180,17 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     labels = ["積上げ", "積上げ（現行）", "製品の材料費（ERP）", "製品自身の分", "材料費小計", "加工費", "償却費", "諸経費", "材料費合計",
               "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "年間台数", "年間の影響"]
     at_row = {name: foot + i + top for i, name in enumerate(labels)}  # Excel の行番号
-    rows.append([None] * (first + len(products)))
-    lines = {name: [None] * first for name in labels}
+    grid_rows = list(rows)
+    total = key + (0 if pair else 1)  # 列の数
+    rows.append([None] * total)
+    lines: dict[str, list[Any]] = {name: [None] * total for name in labels}
     for name, line in lines.items():
         line[CODE + 2] = settings.word(name)  # 名称の列（費目の名前は設定の語に読み替える。部品の名称の列なので、列ごとには読み替えない）
     lines["諸経費"][left], lines["諸経費"][left + 1] = "率", rates.adjustment
     lines["間接費"][left], lines["間接費"][left + 1] = "率", rates.indirect
     formats = {(foot + labels.index(n), left + 1): PERCENT for n in ("諸経費", "間接費")}
     for i, p in enumerate(products):
-        c = _column(first + i + 1)
+        c = _column(at_col[i] + 1)
         own = registered_own(ws.bom, p)
         material = prices.of(p)
         now = None if material.value is None else breakdown(material.value, own, rates=rates).value(Head.MANUFACTURING)
@@ -169,7 +199,8 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         erp = ws.bom.cost_value(p, CostHead.MATERIAL)
         values = {
             "積上げ": Formula(f"=SUMPRODUCT(${price_col}${top}:${price_col}${bottom},{c}{top}:{c}{bottom})"),
-            "積上げ（現行）": built_now[i],
+            "積上げ（現行）": (Formula(f"=SUMPRODUCT(${now_col}${top}:${now_col}${bottom},{_column(at_col[i])}{top}:{_column(at_col[i])}{bottom})")
+                         if pair else built_now[i]),
             "製品の材料費（ERP）": erp,
             "製品自身の分": Formula(f'=IF({cell["製品の材料費（ERP）"]}="","",{cell["製品の材料費（ERP）"]}-{cell["積上げ（現行）"]})'),
             "材料費小計": Formula(f'=IF({cell["製品の材料費（ERP）"]}="",{cell["積上げ"]},'
@@ -186,18 +217,26 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
             "年間の影響": Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})'),
         }
         for name, line in lines.items():
-            line.append(values[name])
+            line[at_col[i]] = values[name]
         for name, why in (("償却費", "償却費が未登録（0 として計算）"), ("直接費", "直接費が未登録（0 として計算）"),
                           ("年間台数", "年間台数が未登録")):
             if values[name] is None:
-                marks[(foot + labels.index(name), first + i)] = (BAD_FILL, why)
+                marks[(foot + labels.index(name), at_col[i])] = (BAD_FILL, why)
                 checks.append([why.split("（")[0], p, why])
         if erp is None:
-            marks[(foot + labels.index("製品の材料費（ERP）"), first + i)] = (BAD_FILL, "製品の材料費が未登録（積上げで計算）")
+            marks[(foot + labels.index("製品の材料費（ERP）"), at_col[i])] = (BAD_FILL, "製品の材料費が未登録（積上げで計算）")
             checks.append(["製品の材料費が未登録", p, "原価の表に製品の材料費が無く、材料費小計は積上げで計算する"])
     rows += [lines[name] for name in labels]
-    names = [*head[:CODE], "品番（現行）", *head[CODE:grid_left], *PRICE_COLUMNS, *head[grid_left:]]
-    return "構成と原価", names, rows, SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules)
+    shown = head[grid_left:]
+    if pair:
+        shown = [h for name in shown for h in (f"現行\n{name}", name)]
+        fold = [_column(c) for c in at_col]
+    else:
+        shown = [*shown, "現行の行"]
+        fold = [_column(key + 1)]
+    names = [*head[:CODE], "品番（現行）", *head[CODE:grid_left], *PRICE_COLUMNS, *shown]
+    style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold)
+    return ((GRID_PAIR if pair else GRID), names, rows, style), grid_rows
 
 
 def default_out(source: Path) -> Path:
