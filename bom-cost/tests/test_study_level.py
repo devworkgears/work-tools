@@ -644,6 +644,19 @@ class OldDatabase(unittest.TestCase):
         self.assertEqual(self.found(store, number, 1), {("P1", "P1", "2", "K"): ("N", "1")})
         self.assertEqual(store.workspace(number, 1).temps[0].lines, (Slot("11", "K", "N", D(2), D(2)),))
 
+    def test_versions_taken_before_the_stuff_and_quote_columns_keep_their_state(self) -> None:
+        # 材料・最終見積日を足す前に固めた版は、属性が3つで状態がその後ろ
+        store, number = self.open()
+        store.take_release(number)
+        data = json.loads(store._conn.execute("SELECT snapshot FROM v2_release").fetchone()[0])
+        data["bom"]["items"] = [[code, name, kind, spec, "M", "T", "D", "量産"] for code, name, kind, spec, *_ in data["bom"]["items"]]
+        with store._conn as c:
+            c.execute("UPDATE v2_release SET snapshot = ?", (json.dumps(data),))
+        ws = store.workspace(number, 1)
+        code = next(iter(ws.bom.items))
+        self.assertEqual(ws.bom.items[code].lifecycle, "量産")
+        self.assertEqual([ws.attribute(code, n) for n in ("model", "drawing", "stuff", "quoted")], ["M", "D", "", ""])
+
     def test_pairs_of_old_changes(self) -> None:
         now = {("1", "A"): D(2), ("1", "B"): D(3), ("2", "C"): D(4)}
         for deltas, expected in (

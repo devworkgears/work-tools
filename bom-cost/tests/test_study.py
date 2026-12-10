@@ -569,8 +569,8 @@ class Attributes(unittest.TestCase):
                      "specification TEXT NOT NULL DEFAULT '')")
         store = StudyStore(conn)
         store.replace_bom(bom(), ALL, {"P1": {"model": "M1", "product_spec": "標準", "drawing": "D1"}})
-        self.assertEqual(store.load_attributes()["P1"], {"model": "M1", "product_spec": "標準", "drawing": "D1"})
-        self.assertEqual(store.load_attributes()["P2"], {"model": "", "product_spec": "", "drawing": ""})
+        self.assertEqual(store.load_attributes()["P1"], {"model": "M1", "product_spec": "標準", "drawing": "D1", "stuff": "", "quoted": ""})
+        self.assertEqual(store.load_attributes()["P2"], {"model": "", "product_spec": "", "drawing": "", "stuff": "", "quoted": ""})
         self.assertEqual(store.load_bom().items["P1"].lifecycle, "")
         conn.close()
 
@@ -944,7 +944,7 @@ class StudyApiFlow(unittest.TestCase):
         preview = self.ok("POST", "/api/v2/bom/preview", body=self.csv("品目.csv", "品番,品名,系列\nA,a,X\n"))
         fields = {d["id"]: [f["name"] for f in d["fields"]] for d in preview["tables"]}
         self.assertEqual(fields, {
-            "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing"],
+            "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing", "stuff", "quoted"],
             "bom_line": ["parent", "child", "quantity", "balloon", "branch"],
             "cost": ["mbom_code", "material", "direct", "amortization", "processing"],
             "volume": ["product", "annual"]})

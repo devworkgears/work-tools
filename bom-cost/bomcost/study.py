@@ -146,7 +146,10 @@ COST_COLUMNS: tuple[tuple[str, CostHead], ...] = (
 )
 BOM_TABLES = ("item", "bom_line", "cost", "volume")
 # 品目に付く属性（部品マスタの任意の列）。名前・見出し
-ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec", "タイプ"), ("drawing", "図面"))
+# 品目の属性（足す時は後ろに足す。固めた版はその時の数だけ持つ）
+ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec", "タイプ"), ("drawing", "図面"),
+                                           ("stuff", "材料"), ("quoted", "最終見積日"))
+FIRST_ATTRIBUTES = 3  # 材料・最終見積日を足す前の属性の数（その頃に固めた版を読むため）
 Attributes = dict[str, dict[str, str]]  # 品番 → 属性の名前 → 値（無い列は空文字）
 
 KEEP = object()  # 渡されなかった印（None と分ける）
@@ -1913,9 +1916,10 @@ def _from_snapshot(data: dict[str, Any], version: int) -> Workspace:
     b = data["bom"]
     attributes: Attributes = {}
     for code, name, kind, spec, *extra in b["items"]:
-        # 状態は属性の後ろ（足す前に固めた版には無い）
-        bom.add_item(Item(code, name, kind, extra[len(ATTRIBUTES)] if len(extra) > len(ATTRIBUTES) else "", specification=spec))
-        attributes[code] = {n: (extra[i] if i < len(extra) else "") for i, (n, _) in enumerate(ATTRIBUTES)}
+        # 状態は属性の後ろ（状態を足す前に固めた版には無い）。属性は後ろに足していくので、版を固めた時の属性の数で読む
+        count = len(extra) - 1 if len(extra) in (FIRST_ATTRIBUTES + 1, len(ATTRIBUTES) + 1) else len(extra)
+        bom.add_item(Item(code, name, kind, extra[count] if len(extra) > count else "", specification=spec))
+        attributes[code] = {n: (extra[i] if i < count else "") for i, (n, _) in enumerate(ATTRIBUTES)}
     bom.add_bom_lines(BomLine(p, bl, ch, Decimal(q)) for p, bl, ch, q in b["lines"])
     for row in b["costs"]:
         bom.add_cost(CostRow(row[0], {h: _dec(t) for (_, h), t in zip(COST_COLUMNS, row[1:])}))
