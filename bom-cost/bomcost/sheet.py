@@ -22,7 +22,7 @@ import io
 import os
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Sequence
@@ -38,7 +38,9 @@ from .studyapi import (BAD_FILL, GRID_LEFT, OWN_FILL, Formula, GridRow, Sheet, S
 PLAN = "A"
 PERCENT = "0.0%"
 # 構成と原価のシートで、左の列（風船〜状態）の後ろに足す列
-PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
+PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差", "最終見積日"]
+OLD_QUOTE_DAYS = 365  # 最終見積日がこれより前なら色を付ける
+OLD_FILL = "FCE4D6"  # 古い見積の色
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
 GRID, GRID_PAIR = "構成と原価", "構成と原価（2列）"  # 数量の打ち替えを、隠したシートと比べて見せる形と、現行の列と並べて見せる形
 GRID_FLAT = "構成と原価（風船なし）"  # 風船を除き、同じ品番を1行にまとめた形（比べ方は GRID と同じ）
@@ -52,7 +54,7 @@ LINE, SPLIT = "BFBFBF", "595959"
 MONEY = "#,##0.00;[Red]-#,##0.00"
 TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い線を引いて濃くする行
 RESULTS = ("差", "年間の影響")  # 太字にする行
-WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
+WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11, 11]  # 風船〜最終見積日の列の幅
 
 
 def read_codes(path: Path) -> list[str]:
@@ -142,9 +144,11 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     balloon が偽なら風船・サブ番号の列を除き、同じ品番の行を1行にまとめて数量を足す（品番の順）。
     now_sheet は pair が偽の時に比べる隠したシートの名前。
     levels が真なら、組立品の下の段を差し込んで行のグループで畳む（左に段の列、状態の右に親あたり数量の列。
-    製品の数量は1段目だけ）。組立品の単価は、すぐ下の段の 単価 × 親あたり数量 の合計の式。すぐ下の段の終わりに
-    「（自身）」の行を置き、登録の単価 − 子の積上げ を入れておく（打ち替えなければ登録の単価と同じになる）。
+    製品の数量は1段目だけ）。組立品の単価は、登録の単価に、すぐ下の段の 単価 × 親あたり数量 の合計の打ち替えた分だけを足す式
+    （部品の内訳は入れ方がそろっていないので、内訳には頼らず差だけを上へ伝える）。
+    単価の隣の最終見積日は、OLD_QUOTE_DAYS 日より前なら色を付ける（単価が目安でしかない印）。
     """
+    today = date.today()
     head, grid = _rewrite_grid(ws, PLAN, products)
     if not balloon:
         head, grid = _without_balloon(head, grid)
@@ -172,29 +176,29 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     for at, g in enumerate(grid):
         part = g.values[code]
         r = at + top
-        if at in deep.own:
-            price, value = None, deep.own[at]
-        else:
-            price = prices.of(part) if part in ws.bom.items else None
-            value = None if price is None else price.value
-        now_value: Any = value
+        price = prices.of(part) if part in ws.bom.items else None
+        now_value: Any = None if price is None else price.value
+        value: Any = now_value
         if at in deep.blocks:
-            lv, start, end = deep.blocks[at]
-            value = Formula(f"=SUMPRODUCT(($A${start + top}:$A${end + top}={lv + 1})*{price_col}{start + top}:{price_col}{end + top}"
-                            f"*{per}{start + top}:{per}{end + top})")
+            # 組立品: 登録の単価 ＋（すぐ下の段の 単価 × 親あたり数量 の合計 − 打ち替える前のその合計）。中の内訳には頼らず、差だけを上へ
+            lv, start, end, built = deep.blocks[at]
+            new = (f"SUMPRODUCT(($A${start + top}:$A${end + top}={lv + 1})*{price_col}{start + top}:{price_col}{end + top}"
+                   f"*{per}{start + top}:{per}{end + top})")
+            value = Formula(f"={new}" if now_value is None else f"={now_col}{r}+{new}-{built}")
         diff = Formula(f'=IF(OR({now_col}{r}="",{price_col}{r}="",{now_col}{r}={price_col}{r}),"",{price_col}{r}-{now_col}{r})')
+        quoted = ws.attribute(part, "quoted") or None if part in ws.bom.items else None
         quantities = g.values[grid_left:]
         cells = [q for q in quantities for _ in range(width)] + ([] if pair else [r])
-        rows.append([*g.values[:code + 1], *g.values[code:grid_left], now_value, value, diff, *cells])
+        rows.append([*g.values[:code + 1], *g.values[code:grid_left], now_value, value, diff, quoted, *cells])
+        if _is_old(quoted, today):
+            marks[(at, left + 3)] = (OLD_FILL, f"見積から{OLD_QUOTE_DAYS}日より前")
         for i, q in enumerate(quantities):
             if now_value is not None and q:
                 built_now[i] += now_value * Decimal(str(q))
         for col, mark in g.marks.items():
             marks[(at, col if col < code else col + 1 if col < grid_left else at_col[col - grid_left])] = mark
-        if at in deep.own:
-            continue
         if price is None or price.value is None or not price.full:
-            note = "単価が分からない（0 として足す）" if value is None else "中に単価の分からない部品がある"
+            note = "単価が分からない（0 として足す）" if now_value is None else "中に単価の分からない部品がある"
             for col in (left, left + 1):
                 marks[(at, col)] = (BAD_FILL, note)
             users = [p for p, q in zip(products, g.values[grid_left:]) if q]
@@ -336,14 +340,21 @@ def _without_balloon(head: list[str], grid: list[Any]) -> tuple[list[str], list[
 
 
 class _Deep(NamedTuple):
-    """全階層の行の控え。levels は行ごとの段、blocks は組立品の行 → (段, すぐ下の段の始まり, 終わり)、own は（自身）の行 → 値。行は 0 から。"""
+    """全階層の行の控え。levels は行ごとの段、blocks は組立品の行 → (段, すぐ下の段の始まり, 終わり, 打ち替える前のすぐ下の段の積上げ)。行は 0 から。"""
 
     levels: list[int] = []
-    blocks: dict[int, tuple[int, int, int]] = {}
-    own: dict[int, Decimal | None] = {}
+    blocks: dict[int, tuple[int, int, int, Decimal]] = {}
 
 
-OWN_ROW = "（自身）"
+def _is_old(quoted: str | None, today: date) -> bool:
+    """最終見積日が OLD_QUOTE_DAYS 日より前か。日付として読めない物は古いとしない。"""
+    if not quoted:
+        return False
+    try:
+        day = datetime.strptime(str(quoted).strip()[:10].replace("/", "-"), "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    return (today - day).days > OLD_QUOTE_DAYS
 
 
 def _with_levels(ws: Workspace, prices: Prices, head: list[str], grid: list[Any], code: int,
@@ -351,7 +362,7 @@ def _with_levels(ws: Workspace, prices: Prices, head: list[str], grid: list[Any]
     """1段目の行の下に、組立品の中の段を差し込む（左に段の列、製品の列の前に親あたり数量の列）。count は製品の数。"""
     left = len(head) - count
     rows: list[Any] = []
-    deep = _Deep([], {}, {})
+    deep = _Deep([], {})
 
     def add(values: list[Any], marks: dict[int, Any], level: int) -> int:
         rows.append(GridRow(values, marks, False))
@@ -372,11 +383,7 @@ def _with_levels(ws: Workspace, prices: Prices, head: list[str], grid: list[Any]
             child = add(values, {}, level + 1)
             built += (prices.of(line.child).value or 0) * line.quantity
             expand(line.child, child, level + 1, path | {parent})
-        registered = prices.of(parent).value
-        own = add([level + 1, None, None, OWN_ROW, "登録の単価 − 子の積上げ", None, None, None, Decimal(1), *([None] * count)],
-                  {}, level + 1)
-        deep.own[own] = None if registered is None else registered - built
-        deep.blocks[at] = (level, start, len(rows) - 1)
+        deep.blocks[at] = (level, start, len(rows) - 1, built)
 
     for g in grid:
         values = [1, *g.values[:left], None, *g.values[left:]]
