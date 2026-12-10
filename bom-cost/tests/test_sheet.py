@@ -68,7 +68,7 @@ class Build(unittest.TestCase):
 
     def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
-        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成（全階層）", "品目", "計算条件", "確認", "現行"])
+        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成（全階層）", "品目", "計算条件", "確認", "現行", "現行（風船なし）"])
         checks = [(r[0], r[1]) for r in got["確認"][1]]
         # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
         self.assertIn(("部品表に無い", "X9"), checks)
@@ -152,6 +152,44 @@ class Build(unittest.TestCase):
         rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in sheet.conditional_formatting._cf_rules.items()}
         self.assertEqual(rules[f"K2:L{last}"], [f"AND($M2<>\"\",K2<>INDEX('現行'!K:K,$M2))", 'AND($M2="",K2<>"")'])
 
+    def test_without_balloons_each_part_is_one_row_with_the_quantities_added(self) -> None:
+        book = self.book()
+        with_balloon, flat = book["構成と原価"], book["構成と原価（風船なし）"]
+        self.assertEqual([flat.cell(row=1, column=c).value for c in range(1, 9)],
+                         ["品番（現行）", "品番", "名称", "仕様", "状態", "単価（現行）", "単価", "単価の差"])
+
+        def grid(sheet: Any, code: int, first: int) -> dict[str, list[Any]]:
+            out: dict[str, list[Any]] = {}
+            for r in range(2, sheet.max_row + 1):
+                part = sheet.cell(row=r, column=code).value
+                if part is None:
+                    break
+                got = out.setdefault(part, [0, 0])
+                for i in range(2):
+                    got[i] += sheet.cell(row=r, column=first + i).value or 0
+            return out
+
+        flat_rows = grid(flat, 2, 9)
+        self.assertEqual(flat_rows, grid(with_balloon, 4, 11))
+        parts = [flat.cell(row=r, column=2).value for r in range(2, len(flat_rows) + 2)]
+        self.assertEqual(parts, sorted(parts))
+        rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in flat.conditional_formatting._cf_rules.items()}
+        self.assertIn(f"INDEX('現行（風船なし）'!I:I,$K2)", rules[f"I2:J{len(flat_rows) + 1}"][0])
+        self.assertEqual(book["現行（風船なし）"].sheet_state, "hidden")
+
+    def test_the_same_part_under_two_balloons_becomes_one_row(self) -> None:
+        from bomcost.sheet import _without_balloon
+        from bomcost.studyapi import GridRow
+
+        head = ["風船", "サブ番号", "品番", "名称", "仕様", "状態", "P1", "P2"]
+        grid = [GridRow(["2", None, "B", "b", None, None, D(1), None], {}, False),
+                GridRow(["1", None, "A", "a", None, None, D(2), D(1)], {2: ("X", None)}, False),
+                GridRow(["3", None, "A", "a", None, None, D(3), None], {}, False)]
+        got_head, got = _without_balloon(head, grid)
+        self.assertEqual(got_head, head[2:])
+        self.assertEqual([g.values for g in got], [["A", "a", None, None, D(5), D(1)], ["B", "b", None, None, D(1), None]])
+        self.assertEqual(got[0].marks, {0: ("X", None)})
+
     def test_the_current_values_are_grey_and_the_totals_stand_out(self) -> None:
         # 比べる元（品番（現行）・単価（現行）・現行の列）は灰色、合計の行は太字、金額は桁区切りで負を赤
         book = self.book()
@@ -201,7 +239,7 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(r.status, 200, r.body[:200])
         self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成（全階層）", "品目", "計算条件", "確認", "現行"])
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成（全階層）", "品目", "計算条件", "確認", "現行", "現行（風船なし）"])
         self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (11, 12)], ["P1", "P2"])
         conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
