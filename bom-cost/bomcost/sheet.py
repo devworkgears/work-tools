@@ -25,14 +25,15 @@ import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, NamedTuple, Sequence
 
 from . import settings
 from .formula import Head, breakdown, registered_own
 from .importer import decode_csv_bytes, load_openpyxl, save_workbook
-from .model import CostHead
+from .model import CostHead, split_balloon
 from .study import PlanInfo, Prices, StudyStore, Workspace, annual_of, known_code
-from .studyapi import BAD_FILL, GRID_LEFT, OWN_FILL, Formula, Sheet, SheetStyle, _rewrite_grid, imported_rows, whole_structure, write_sheets
+from .studyapi import (BAD_FILL, GRID_LEFT, OWN_FILL, Formula, GridRow, Sheet, SheetStyle, _rewrite_grid, imported_rows, whole_structure,
+                       write_sheets)
 
 PLAN = "A"
 PERCENT = "0.0%"
@@ -41,7 +42,8 @@ PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
 GRID, GRID_PAIR = "構成と原価", "構成と原価（2列）"  # 数量の打ち替えを、隠したシートと比べて見せる形と、現行の列と並べて見せる形
 GRID_FLAT = "構成と原価（風船なし）"  # 風船を除き、同じ品番を1行にまとめた形（比べ方は GRID と同じ）
-NOW_SHEET, NOW_FLAT = "現行", "現行（風船なし）"  # 格子の打ち替える前の写し（隠す）
+GRID_DEEP = "構成と原価（全階層）"  # 組立品の下の段を差し込み、行のグループで畳んだ形（比べ方は GRID と同じ）
+NOW_SHEET, NOW_FLAT, NOW_DEEP = "現行", "現行（風船なし）", "現行（全階層）"  # 格子の打ち替える前の写し（隠す）
 # 見た目: 見出しは濃い色、比べる元（現行）は灰色、式で出す所は薄い青、合計の行は少し濃い青。打つ所は白
 HEAD_FILL, HEAD_REF_FILL = "3B4A5A", "7F8C99"
 REF_FILL, REF_FONT = "F2F2F2", "7F7F7F"
@@ -112,9 +114,10 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
     if products:
         grid, grid_rows = _grid(ws, products, rates, checks, now_sheet=NOW_SHEET)
         flat, flat_rows = _grid(ws, products, rates, [], balloon=False, now_sheet=NOW_FLAT)
-        sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], flat]
+        deep, deep_rows = _grid(ws, products, rates, [], now_sheet=NOW_DEEP, levels=True)
+        sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], flat, deep]
         now_sheet = [(name, g[1], [[None if isinstance(v, Formula) else v for v in r] for r in found], SheetStyle(hidden=True))
-                     for name, g, found in ((NOW_SHEET, grid, grid_rows), (NOW_FLAT, flat, flat_rows))]
+                     for name, g, found in ((NOW_SHEET, grid, grid_rows), (NOW_FLAT, flat, flat_rows), (NOW_DEEP, deep, deep_rows))]
         for name, head, rows in whole_structure(ws, PLAN):
             sheets += _item_sheets(ws, products, rates, rows) if name == "品目" else [("構成（全階層）", head, rows)]
     conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
@@ -130,7 +133,7 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
 
 
 def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: list[list[Any]],
-          pair: bool = False, balloon: bool = True, now_sheet: str = "") -> tuple[Sheet, list[list[Any]]]:
+          pair: bool = False, balloon: bool = True, now_sheet: str = "", levels: bool = False) -> tuple[Sheet, list[list[Any]]]:
     """構成と原価のシートと、格子の行（下の行を除く）。上は⑧の形の格子（単価の列を足す）、下は製品ごとの費目を式で積む。
 
     数量の打ち替えの見せ方は2通り。pair が偽なら製品ごとに1列で、隠したシート（現行）の同じ行と比べて色を付ける
@@ -138,6 +141,9 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     pair が真なら製品ごとに現行と変更後の2列を並べ、現行の列は畳んでおく。
     balloon が偽なら風船・サブ番号の列を除き、同じ品番の行を1行にまとめて数量を足す（品番の順）。
     now_sheet は pair が偽の時に比べる隠したシートの名前。
+    levels が真なら、組立品の下の段を差し込んで行のグループで畳む（左に段の列、状態の右に親あたり数量の列。
+    製品の数量は1段目だけ）。組立品の単価は、すぐ下の段の 単価 × 親あたり数量 の合計の式。すぐ下の段の終わりに
+    「（自身）」の行を置き、登録の単価 − 子の積上げ を入れておく（打ち替えなければ登録の単価と同じになる）。
     """
     head, grid = _rewrite_grid(ws, PLAN, products)
     if not balloon:
@@ -145,6 +151,10 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     code = CODE if balloon else CODE - 2  # 品番（現行）の列（0 から）
     head, grid = _with_stuff(ws, head, grid, code)
     prices = Prices(ws.bom)
+    deep = _Deep()
+    if levels:
+        head, grid, deep = _with_levels(ws, prices, head, grid, code, len(products))
+        code += 1
     grid_left = len(head) - len(products)  # 格子の左の列（風船〜状態）の数
     left = grid_left + 1  # 品番（現行）の列を足した数
     first = left + len(PRICE_COLUMNS)  # 製品の列の始まり（0 から）
@@ -158,20 +168,31 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
     unknown: dict[str, list[str]] = {}
     built_now = [Decimal(0)] * len(products)  # 打ち替える前の積上げ（単価 × 数量の縦の合計）
+    per = _column(grid_left + 1)  # levels の時の、親あたり数量の列の名前
     for at, g in enumerate(grid):
         part = g.values[code]
-        price = prices.of(part) if part in ws.bom.items else None
-        value = None if price is None else price.value
         r = at + top
+        if at in deep.own:
+            price, value = None, deep.own[at]
+        else:
+            price = prices.of(part) if part in ws.bom.items else None
+            value = None if price is None else price.value
+        now_value: Any = value
+        if at in deep.blocks:
+            lv, start, end = deep.blocks[at]
+            value = Formula(f"=SUMPRODUCT(($A${start + top}:$A${end + top}={lv + 1})*{price_col}{start + top}:{price_col}{end + top}"
+                            f"*{per}{start + top}:{per}{end + top})")
         diff = Formula(f'=IF(OR({now_col}{r}="",{price_col}{r}="",{now_col}{r}={price_col}{r}),"",{price_col}{r}-{now_col}{r})')
         quantities = g.values[grid_left:]
         cells = [q for q in quantities for _ in range(width)] + ([] if pair else [r])
-        rows.append([*g.values[:code + 1], *g.values[code:grid_left], value, value, diff, *cells])
+        rows.append([*g.values[:code + 1], *g.values[code:grid_left], now_value, value, diff, *cells])
         for i, q in enumerate(quantities):
-            if value is not None and q:
-                built_now[i] += value * Decimal(str(q))
+            if now_value is not None and q:
+                built_now[i] += now_value * Decimal(str(q))
         for col, mark in g.marks.items():
             marks[(at, col if col < code else col + 1 if col < grid_left else at_col[col - grid_left])] = mark
+        if at in deep.own:
+            continue
         if price is None or price.value is None or not price.full:
             note = "単価が分からない（0 として足す）" if value is None else "中に単価の分からない部品がある"
             for col in (left, left + 1):
@@ -188,8 +209,9 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
             rules.append((f"{new}{top}:{new}{bottom}", f"{new}{top}<>{old}{top}", OWN_FILL))
     elif products:
         p1, pn, k = _column(first + 1), _column(first + len(products)), _column(key + 1)
-        rules += [(f"{p1}{top}:{pn}{bottom}", f"AND(${k}{top}<>\"\",{p1}{top}<>INDEX('{now_sheet}'!{p1}:{p1},${k}{top}))", OWN_FILL),
-                  (f"{p1}{top}:{pn}{bottom}", f'AND(${k}{top}="",{p1}{top}<>"")', OWN_FILL)]
+        for a, b in ((p1, pn), *([(per, per)] if levels else [])):
+            rules += [(f"{a}{top}:{b}{bottom}", f"AND(${k}{top}<>\"\",{a}{top}<>INDEX('{now_sheet}'!{a}:{a},${k}{top}))", OWN_FILL),
+                      (f"{a}{top}:{b}{bottom}", f'AND(${k}{top}="",{a}{top}<>"")', OWN_FILL)]
     for part, users in unknown.items():
         checks.append(["単価が分からない" if prices.of(part).value is None else "単価の一部が分からない", part,
                        "使う製品: " + "・".join(dict.fromkeys(users))])
@@ -257,9 +279,12 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     refs = {code, left, *([c - 1 for c in at_col] if pair else [key])}  # 比べる元（現行）の列
     splits = {left, first, *([c - 1 for c in at_col] if pair else [])}  # 左に太い線を引く列（まとまりの境）
     widths = WIDTHS if balloon else WIDTHS[2:]
-    paint = _painter(total, bottom, refs, splits, left, at_col, {at_row[n]: n for n in labels}, code + 2, widths)
-    style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold, paint=paint)
-    title = GRID_PAIR if pair else GRID if balloon else GRID_FLAT
+    if levels:
+        widths = [5, *widths[:8], 9, *widths[8:]]
+    indent = {at + top: lv - 1 for at, lv in enumerate(deep.levels) if lv > 1}  # Excel の行 → 字下げ（畳む段）
+    paint = _painter(total, bottom, refs, splits, left, at_col, {at_row[n]: n for n in labels}, code + 2, widths, indent, code + 1)
+    style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold, paint=paint, row_fold=indent)
+    title = GRID_DEEP if levels else GRID_PAIR if pair else GRID if balloon else GRID_FLAT
     return (title, names, rows, style), grid_rows
 
 
@@ -310,8 +335,59 @@ def _without_balloon(head: list[str], grid: list[Any]) -> tuple[list[str], list[
     return head[2:], [merged[p] for p in sorted(merged, key=str)]
 
 
+class _Deep(NamedTuple):
+    """全階層の行の控え。levels は行ごとの段、blocks は組立品の行 → (段, すぐ下の段の始まり, 終わり)、own は（自身）の行 → 値。行は 0 から。"""
+
+    levels: list[int] = []
+    blocks: dict[int, tuple[int, int, int]] = {}
+    own: dict[int, Decimal | None] = {}
+
+
+OWN_ROW = "（自身）"
+
+
+def _with_levels(ws: Workspace, prices: Prices, head: list[str], grid: list[Any], code: int,
+                 count: int) -> tuple[list[str], list[Any], _Deep]:
+    """1段目の行の下に、組立品の中の段を差し込む（左に段の列、製品の列の前に親あたり数量の列）。count は製品の数。"""
+    left = len(head) - count
+    rows: list[Any] = []
+    deep = _Deep([], {}, {})
+
+    def add(values: list[Any], marks: dict[int, Any], level: int) -> int:
+        rows.append(GridRow(values, marks, False))
+        deep.levels.append(level)
+        return len(rows) - 1
+
+    def expand(parent: str, at: int, level: int, path: frozenset[str]) -> None:
+        lines = ws.bom.children(parent, by_balloon=True)
+        if not lines or parent in path:
+            return
+        start = len(rows)
+        built = Decimal(0)
+        for line in lines:
+            item = ws.bom.items.get(line.child)
+            values = [level + 1, *split_balloon(line.balloon), line.child, item.name if item else "未登録",
+                      item.specification or None if item else None, ws.attribute(line.child, "stuff") or None,
+                      item.lifecycle or None if item else None, line.quantity, *([None] * count)]
+            child = add(values, {}, level + 1)
+            built += (prices.of(line.child).value or 0) * line.quantity
+            expand(line.child, child, level + 1, path | {parent})
+        registered = prices.of(parent).value
+        own = add([level + 1, None, None, OWN_ROW, "登録の単価 − 子の積上げ", None, None, None, Decimal(1), *([None] * count)],
+                  {}, level + 1)
+        deep.own[own] = None if registered is None else registered - built
+        deep.blocks[at] = (level, start, len(rows) - 1)
+
+    for g in grid:
+        values = [1, *g.values[:left], None, *g.values[left:]]
+        at = add(values, {(c + 1 if c < left else c + 2): m for c, m in g.marks.items()}, 1)
+        expand(g.values[code], at, 1, frozenset())
+    return ["段", *head[:left], "親あたり数量", *head[left:]], rows, deep
+
+
 def _painter(total: int, bottom: int, refs: set[int], splits: set[int], left: int, at_col: list[int],
-             foot: dict[int, str], name: int, widths: list[int]) -> Callable[[Any], None]:
+             foot: dict[int, str], name: int, widths: list[int], indent: dict[int, int] | None = None,
+             code: int = 0) -> Callable[[Any], None]:
     """構成と原価のシートの色・罫線・数の書式・幅。列は 0 から、行は Excel の行番号。"""
 
     def paint(sheet: Any) -> None:
@@ -353,6 +429,8 @@ def _painter(total: int, bottom: int, refs: set[int], splits: set[int], left: in
                     cell.font = bold
                 if c != name:
                     cell.number_format = "#,##0" if label == "年間台数" else MONEY
+        for r, depth in (indent or {}).items():
+            sheet.cell(row=r, column=code + 1).alignment = Alignment(indent=depth)
         for c in range(total):
             sheet.column_dimensions[_column(c + 1)].width = widths[c] if c < len(widths) else 12
 

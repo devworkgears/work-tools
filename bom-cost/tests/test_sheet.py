@@ -68,7 +68,7 @@ class Build(unittest.TestCase):
 
     def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
-        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）"])
+        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
         checks = [(r[0], r[1]) for r in got["確認"][1]]
         # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
         self.assertIn(("部品表に無い", "X9"), checks)
@@ -197,6 +197,40 @@ class Build(unittest.TestCase):
         self.assertIn(f"INDEX('現行（風船なし）'!J:J,$L2)", rules[f"J2:K{len(flat_rows) + 1}"][0])
         self.assertEqual(book["現行（風船なし）"].sheet_state, "hidden")
 
+    def test_all_levels_fold_under_the_assembly_and_its_price_follows_the_children(self) -> None:
+        # 見本: P1 の直下の U は組立品（K×2・V×1、V の下に B×3）。U の単価は U の登録の値
+        book = self.book()
+        sheet = book["構成と原価（全階層）"]
+        head = [sheet.cell(row=1, column=c).value for c in range(1, 14)]
+        self.assertEqual(head, ["段", "風船", "サブ番号", "品番（現行）", "品番", "名称", "仕様", "材料", "状態", "親あたり数量",
+                                "単価（現行）", "単価", "単価の差"])
+        rows = {}
+        for r in range(2, sheet.max_row + 1):
+            if sheet.cell(row=r, column=1).value is None:
+                break
+            rows.setdefault(sheet.cell(row=r, column=5).value, []).append(r)
+        u, v, b = rows["U"][0], rows["V"][0], rows["B"][0]
+        level = {code: sheet.cell(row=found[0], column=1).value for code, found in rows.items() if code != "（自身）"}
+        self.assertEqual((level["U"], level["V"], level["B"]), (1, 2, 3))
+        # 製品の数量は1段目だけ、下の段は親あたり数量
+        self.assertIsNotNone(sheet.cell(row=u, column=14).value)
+        self.assertIsNone(sheet.cell(row=v, column=14).value)
+        self.assertEqual(sheet.cell(row=b, column=10).value, 3)
+        # 組立品の単価はすぐ下の段の 単価 × 親あたり数量 の合計（（自身）の行を含む）
+        self.assertEqual(sheet.cell(row=u, column=12).value, f"=SUMPRODUCT(($A${u + 1}:$A${rows['（自身）'][-1]}=2)*L{u + 1}:L{rows['（自身）'][-1]}"
+                                                                f"*J{u + 1}:J{rows['（自身）'][-1]})")
+        # 打ち替えなければ登録の単価と同じ: 子の積上げ ＋ （自身）＝ 単価（現行）
+        prices = Prices(self.store.load_bom())
+        own = [sheet.cell(row=r, column=11).value for r in rows["（自身）"]]
+        self.assertEqual(prices.of("V").value, prices.of("B").value * 3 + own[0])
+        self.assertEqual(prices.of("U").value, prices.of("K").value * 2 + prices.of("V").value + own[1])
+        # 下の段は畳んであり、まとめの行（組立品）は上
+        self.assertEqual((sheet.row_dimensions[v].outline_level, sheet.row_dimensions[b].outline_level), (1, 2))
+        self.assertTrue(sheet.row_dimensions[v].hidden)
+        self.assertEqual(sheet.row_dimensions[u].outline_level, 0)
+        self.assertFalse(sheet.sheet_properties.outlinePr.summaryBelow)
+        self.assertEqual(book["現行（全階層）"].sheet_state, "hidden")
+
     def test_the_same_part_under_two_balloons_becomes_one_row(self) -> None:
         from bomcost.sheet import _without_balloon
         from bomcost.studyapi import GridRow
@@ -259,7 +293,7 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(r.status, 200, r.body[:200])
         self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）"])
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
         self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (12, 13)], ["P1", "P2"])
         conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")

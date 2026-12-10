@@ -91,6 +91,7 @@ class SheetStyle(NamedTuple):
     fold: list[str] = []  # 畳んでおく列（A・B…）。Excel の［+］で開ける
     hidden: bool = False  # シートを隠す
     paint: Callable[[Any], None] | None = None  # 行を書いた後、marks の前にシート（openpyxl）を受けて色・罫線・幅を付ける
+    row_fold: dict[int, int] = {}  # 畳んでおく行（Excel の行番号 → グループの深さ）。まとめの行は上に置く
 
 
 # Excel のシート1枚: 名前・見出し・行（見た目を足す時は4つ目に SheetStyle）
@@ -1071,6 +1072,11 @@ def write_sheets(sheets: Sequence[Sheet]) -> Any:
             sheet.conditional_formatting.add(area, FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor=color, bgColor=color)))
         for letter in look.fold:
             sheet.column_dimensions.group(letter, letter, hidden=True)
+        for row, depth in look.row_fold.items():
+            sheet.row_dimensions[row].outline_level = depth
+            sheet.row_dimensions[row].hidden = True
+        if look.row_fold:
+            sheet.sheet_properties.outlinePr.summaryBelow = False
         if look.hidden:
             sheet.sheet_state = "hidden"
     return wb
