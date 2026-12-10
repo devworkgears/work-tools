@@ -147,9 +147,10 @@ COST_COLUMNS: tuple[tuple[str, CostHead], ...] = (
 BOM_TABLES = ("item", "bom_line", "cost", "volume")
 # 品目に付く属性（部品マスタの任意の列）。名前・見出し
 # 品目の属性（足す時は後ろに足す。固めた版はその時の数だけ持つ）
-ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec", "タイプ"), ("drawing", "図面"),
-                                           ("stuff", "材料"), ("quoted", "最終見積日"))
-FIRST_ATTRIBUTES = 3  # 材料・最終見積日を足す前の属性の数（その頃に固めた版を読むため）
+ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec", "タイプ"), ("drawing", "図面"), ("stuff", "材料"))
+FIRST_ATTRIBUTES = 3  # 材料を足す前の属性の数（その頃に固めた版を読むため）
+# 原価の表から取り込む文字の項目（品番ごとに属性と同じ辞書で読む。版には固めない）
+COST_TEXTS: tuple[tuple[str, str], ...] = (("quoted", "最終見積日"),)
 Attributes = dict[str, dict[str, str]]  # 品番 → 属性の名前 → 値（無い列は空文字）
 
 KEEP = object()  # 渡されなかった印（None と分ける）
@@ -1037,6 +1038,11 @@ class StudyStore:
         for name in (*(n for n, _ in ATTRIBUTES), "lifecycle"):
             if name not in present:
                 conn.execute(f"ALTER TABLE v2_item ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+        # 文字の項目の列を足す前に作った原価の表
+        cost_columns = {r[1] for r in conn.execute("PRAGMA table_info(v2_cost)")}
+        for name, _ in COST_TEXTS:
+            if name not in cost_columns:
+                conn.execute(f"ALTER TABLE v2_cost ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         # 流用元の列を足す前に作った仮品番の表
         temp_columns = {r[1] for r in conn.execute("PRAGMA table_info(v2_temp_item)")}
         if "base" not in temp_columns:
@@ -1100,8 +1106,10 @@ class StudyStore:
                               [(l.parent, l.balloon, l.child, str(l.quantity)) for l in version.lines])
             if "cost" in tables:
                 c.execute("DELETE FROM v2_cost")
-                c.executemany(f"INSERT INTO v2_cost VALUES ({', '.join('?' * (1 + len(COST_COLUMNS)))})",
-                              [(r.code, *(_txt(r.value(h)) for _, h in COST_COLUMNS)) for r in version.cost_rows])
+                names = [*(n for n, _ in COST_COLUMNS), *(n for n, _ in COST_TEXTS)]
+                c.executemany(f"INSERT INTO v2_cost (code, {', '.join(names)}) VALUES ({', '.join('?' * (1 + len(names)))})",
+                              [(r.code, *(_txt(r.value(h)) for _, h in COST_COLUMNS),
+                                *(attributes.get(r.code, {}).get(n, "") for n, _ in COST_TEXTS)) for r in version.cost_rows])
             if "volume" in tables:
                 c.execute("DELETE FROM v2_volume")
                 c.executemany("INSERT INTO v2_volume VALUES (?, ?)",
@@ -1194,8 +1202,12 @@ class StudyStore:
 
     def _read_attributes(self) -> Attributes:
         names = [n for n, _ in ATTRIBUTES]
+        texts = [n for n, _ in COST_TEXTS]
         rows = self._conn.execute(f"SELECT code, {', '.join(names)} FROM v2_item ORDER BY rowid")
-        return {row[0]: dict(zip(names, row[1:])) for row in rows}
+        result = {row[0]: {**dict(zip(names, row[1:])), **dict.fromkeys(texts, "")} for row in rows}
+        for row in self._conn.execute(f"SELECT code, {', '.join(texts)} FROM v2_cost ORDER BY rowid"):
+            result.setdefault(row[0], {**dict.fromkeys(names, ""), **dict.fromkeys(texts, "")}).update(zip(texts, row[1:]))
+        return result
 
     def bom_counts(self) -> dict[str, int]:
         q = self._conn.execute

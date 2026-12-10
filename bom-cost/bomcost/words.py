@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .formula import Head
 from .importer import TABLE_FIELDS
-from .study import ATTRIBUTES
+from .study import ATTRIBUTES, COST_TEXTS
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,8 @@ def word_groups() -> list[WordGroup]:
         words = [f.label for f in fields]
         if table == "item":
             words += [label for _, label in ATTRIBUTES]
+        if table == "cost":
+            words += [label for _, label in COST_TEXTS]
         raw.append(WordGroup(f"取り込みの見出し（{_IMPORT_NAMES[table]}）", tuple(words), True))
     raw.append(WordGroup("計算した費目", tuple(h.value for h in Head)))
     raw.append(WordGroup("画面の名前", ("対象品番", "仮品番", "構成変更", "費目変更", "バリエーション", "構成一覧", "変更一覧", "結果", "計算条件",

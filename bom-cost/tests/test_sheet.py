@@ -139,7 +139,11 @@ class Build(unittest.TestCase):
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
         v = bom()
         v.add_volume(Volume("P1", D(1000)))
-        self.store.replace_bom(v, ALL, {"U": {"stuff": "SPCC", "quoted": "2026-11-02"}, "P1": {"quoted": "2026-10-01"}})
+        v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100)}))
+        # 最終見積日は原価の表の項目なので、原価の行のある品番だけ残る（Q は原価の行が無い）
+        self.store.replace_bom(v, ALL, {"U": {"stuff": "SPCC"}, "K": {"quoted": "2026-11-02"}, "P1": {"quoted": "2026-10-01"},
+                                        "Q": {"quoted": "2026-01-01"}})
+        self.assertNotIn("Q", self.store.load_attributes())
         got = self.sheets(["P1", "P2"])
         for name in ("構成と原価", "構成と原価（2列）", "構成と原価（風船なし）"):
             head, rows = got[name]
@@ -153,7 +157,19 @@ class Build(unittest.TestCase):
         self.assertEqual(made[0][3:6], [None, "2026-10-01", D(1000)])
         parts = {r[0]: r for r in got["品目（部品）"][1]}
         self.assertNotIn("P1", parts)
-        self.assertEqual(parts["U"][3:5], ["SPCC", "2026-11-02"])
+        self.assertEqual(parts["U"][3:5], ["SPCC", None])
+        self.assertEqual(parts["K"][3:5], [None, "2026-11-02"])
+
+    def test_the_quote_date_is_read_from_the_cost_table_and_stuff_from_the_items(self) -> None:
+        from bomcost.importer import Table
+        from bomcost.studyapi import BomMap, import_tables
+
+        items = Table("品目.csv", ("品番", "名称", "材料"), (("U", "u", "SPCC"),))
+        costs = Table("原価.csv", ("原価の品番", "材料費", "最終見積日"), (("123456010", "35", "2026-11-02"),))  # 設定の桁で 12345601 に戻る
+        read = import_tables([items, costs], [BomMap("item", {"code": "品番", "name": "名称", "stuff": "材料"}),
+                                              BomMap("cost", {"mbom_code": "原価の品番", "material": "材料費", "quoted": "最終見積日"})])
+        self.assertEqual(read.attributes["U"]["stuff"], "SPCC")
+        self.assertEqual(read.attributes["12345601"], {"quoted": "2026-11-02"})
 
     def book(self) -> Any:
         return load_openpyxl().load_workbook(io.BytesIO(save_workbook(write_sheets(build(self.store, ["P1", "P2"])))))

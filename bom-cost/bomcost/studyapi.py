@@ -23,13 +23,14 @@ from .importer import (
     read_csv,
 )
 from .inside import Rebuild, expand_parents, input_edits, inside_rows
-from .model import CostHead, Version, split_balloon
+from .model import CostHead, Version, mbom_to_ebom, split_balloon
 from .normalize import to_code, to_optional_code
 from .rollup import CostCalculator
 from .structure import structure
 from .study import (
     ADDED,
     ATTRIBUTES,
+    COST_TEXTS,
     DEEP,
     HEADS,
     NO_PLACE,
@@ -160,7 +161,8 @@ BOM_FIELDS: dict[str, tuple[FieldSpec, ...]] = {
     # 風船番号の列を使わないと、同じ部品の2か所が1行に畳まれて数量が減る（空欄の行はあってよい）
     "bom_line": tuple(replace(f, required=True) if f.name == "balloon" else f
                       for f in TABLE_FIELDS["bom_line"] if f.name != "level"),
-    "cost": tuple(f for f in TABLE_FIELDS["cost"] if f.name in ("mbom_code", "material", "direct", "amortization", "processing")),
+    "cost": (*(f for f in TABLE_FIELDS["cost"] if f.name in ("mbom_code", "material", "direct", "amortization", "processing")),
+             *(FieldSpec(name, label, False) for name, label in COST_TEXTS)),
     "volume": TABLE_FIELDS["volume"],
 }
 TABLE_NAMES = {"item": "品目", "bom_line": "構成", "cost": "原価", "volume": "年間台数"}
@@ -213,17 +215,19 @@ def _rates_json(ws: Workspace) -> dict[str, str]:
     return {k: format((v * 100).normalize(), "f") for k, v in (("adjustment", rates.adjustment), ("indirect", rates.indirect))}
 
 
-def item_attributes(table: Table, columns: Mapping[str, str]) -> Attributes:
-    """品目の属性（系列・タイプ・図面）を品番ごとに。対応の無い項目は空文字。"""
-    at = {name: table.headers.index(columns[name]) if name in columns else None for name, _ in ATTRIBUTES}
-    code_at = table.headers.index(columns["code"])
+def item_attributes(table: Table, columns: Mapping[str, str], fields: Sequence[tuple[str, str]] = ATTRIBUTES,
+                    key: str = "code") -> Attributes:
+    """品目の属性（系列・タイプ・図面・材料）を品番ごとに。対応の無い項目は空文字。
+    原価の表の文字の項目（最終見積日）も同じ形で読む（fields=COST_TEXTS・key="mbom_code"。品番は設計の品番に直す）。"""
+    at = {name: table.headers.index(columns[name]) if name in columns else None for name, _ in fields}
+    code_at = table.headers.index(columns[key])
     result: Attributes = {}
     for row in table.rows:
         cell = row[code_at] if code_at < len(row) else None
         if cell is None or str(cell).strip() == "":
             continue
         try:
-            code = to_code(cell)
+            code = mbom_to_ebom(cell) if key == "mbom_code" else to_code(cell)
         except (TypeError, ValueError):
             continue
         result[code] = {name: "" if i is None or i >= len(row) or row[i] is None else str(row[i]).strip()
@@ -258,14 +262,16 @@ def import_tables(tables: list[Table], maps: list[BomMap | None] | None = None) 
     kinds: list[str] = []
     notes: list[str] = []
     attributes: Attributes = {}
-    names = {name for name, _ in ATTRIBUTES}
+    names = {name for name, _ in (*ATTRIBUTES, *COST_TEXTS)}
     for i, table in enumerate(tables):
         kind, columns = (maps[i] if maps else None) or table_kind(table)
         column_map = ColumnMap(kind, table.headers, {k: v for k, v in columns.items() if k not in names})
         work.add_table(table, column_map)
         kinds.append(kind)
-        if kind == "item":
-            attributes.update(item_attributes(table, columns))
+        found = (item_attributes(table, columns) if kind == "item" else
+                 item_attributes(table, columns, COST_TEXTS, "mbom_code") if kind == "cost" else {})
+        for code, values in found.items():
+            attributes.setdefault(code, {}).update(values)
         if kind == "bom_line":
             repeats = _blank_balloon_repeats(table, column_map)
             if repeats:

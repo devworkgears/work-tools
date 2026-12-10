@@ -944,9 +944,9 @@ class StudyApiFlow(unittest.TestCase):
         preview = self.ok("POST", "/api/v2/bom/preview", body=self.csv("品目.csv", "品番,品名,系列\nA,a,X\n"))
         fields = {d["id"]: [f["name"] for f in d["fields"]] for d in preview["tables"]}
         self.assertEqual(fields, {
-            "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing", "stuff", "quoted"],
+            "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing", "stuff"],
             "bom_line": ["parent", "child", "quantity", "balloon", "branch"],
-            "cost": ["mbom_code", "material", "direct", "amortization", "processing"],
+            "cost": ["mbom_code", "material", "direct", "amortization", "processing", "quoted"],
             "volume": ["product", "annual"]})
         self.assertEqual(preview["suggested"], "item")
         self.assertEqual(preview["tables"][0]["guess"], {"code": "品番", "name": "品名", "model": "系列"})
