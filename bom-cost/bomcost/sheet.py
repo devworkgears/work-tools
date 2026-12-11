@@ -7,6 +7,8 @@
 部品表は画面の取り込みで入れた物を読むだけ。出す Excel のシート:
     構成と原価   ⑧の形（風船・品番（現行）・品番・名称…・単価・製品ごとの数量）。品番・単価を打ち替えると色が付く。
                  下の材料費小計は ERP の製品の材料費を正にし、単価 × 数量の縦の合計（積上げ）の打ち替えた分だけ足す。
+                 原価の表に自身以外の材料費小計があれば、製品自身の分を品番自身の費目とそのほかの自身に分け、
+                 自身以外が積上げ（現行）と合わない製品・購入品の見立ての製品に色を付ける。
                  そこから製造原価・現行との差・年間の影響までを式で出す。数量を打ち替えると、隠したシート（現行）と比べて色が付く
     構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は畳んである）
     構成と原価（風船なし） 風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形（比べ方は構成と原価と同じ）
@@ -31,7 +33,7 @@ from . import settings
 from .formula import Head, breakdown, registered_own
 from .importer import decode_csv_bytes, load_openpyxl, save_workbook
 from .model import CostHead, split_balloon
-from .study import PlanInfo, Prices, StudyStore, Workspace, annual_of, known_code
+from .study import COST_TEXTS, SELF_HEADS, PlanInfo, Prices, StudyStore, Workspace, annual_of, known_code
 from .studyapi import (BAD_FILL, GRID_LEFT, OWN_FILL, Formula, GridRow, Sheet, SheetStyle, _rewrite_grid, imported_rows, whole_structure,
                        write_sheets)
 
@@ -54,6 +56,9 @@ LINE, SPLIT = "BFBFBF", "595959"
 MONEY = "#,##0.00;[Red]-#,##0.00"
 TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い線を引いて濃くする行
 RESULTS = ("差", "年間の影響")  # 太字にする行
+OTHERS = "自身以外の材料費小計"  # 製品の、子の分の材料費小計（原価の表の値）
+OTHER_OWN = "そのほかの自身"  # 製品自身の分のうち、取り込む費目に無い分
+CENT = Decimal("0.005")  # 合う・合わないを見る時の許し
 WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11, 11]  # 風船〜最終見積日の列の幅
 
 
@@ -221,9 +226,11 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
                        "使う製品: " + "・".join(dict.fromkeys(users))])
     # 下の行: 1行あけて、名称の列に費目の名前、単価の列に率、製品の列に値か式
     foot = len(rows) + 1  # 見出しを除いた行の位置（0 から）で、1行あけた次
-    # 材料費小計は ERP の製品の値を正にし、打ち替えた分だけ積上げの差を足す（積上げは製品自身にかかる分を含まないため）
-    labels = ["積上げ", "積上げ（現行）", "製品の材料費（ERP）", "製品自身の分", "材料費小計", "加工費", "償却費", "諸経費", "材料費合計",
-              "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "年間台数", "年間の影響"]
+    # 材料費小計は ERP の製品の値を正にし、打ち替えた分だけ積上げの差を足す（積上げは製品自身にかかる分を含まないため）。
+    # 原価の表に自身以外の材料費小計があれば、製品自身の分はそれを引いた値で、品番自身の費目とそのほかの自身に分けて見せる
+    own_labels = [label for name, label in COST_TEXTS if name in SELF_HEADS]
+    labels = ["積上げ", "積上げ（現行）", "製品の材料費（ERP）", OTHERS, "製品自身の分", *own_labels, OTHER_OWN, "材料費小計",
+              "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "年間台数", "年間の影響"]
     at_row = {name: foot + i + top for i, name in enumerate(labels)}  # Excel の行番号
     grid_rows = list(rows)
     total = key + (0 if pair else 1)  # 列の数
@@ -237,19 +244,29 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     for i, p in enumerate(products):
         c = _column(at_col[i] + 1)
         own = registered_own(ws.bom, p)
-        material = prices.of(p)
-        now = None if material.value is None else breakdown(material.value, own, rates=rates).value(Head.MANUFACTURING)
         annual = annual_of(ws, p)
         cell = {name: f"{c}{at_row[name]}" for name in labels}
-        erp = ws.bom.cost_value(p, CostHead.MATERIAL)
+        amounts = {name: _amount(ws, p, name, checks) for name, _ in COST_TEXTS if name != "quoted"}
+        subtotal = amounts["material_subtotal"]
+        erp = subtotal if subtotal is not None else ws.bom.cost_value(p, CostHead.MATERIAL)
+        material = prices.of(p).value if erp is None else erp
+        now = None if material is None else breakdown(material, own, rates=rates).value(Head.MANUFACTURING)
+        others = amounts["others_material"]
+        # 購入品の見立て: 子があるのに自身以外が 0。部品の差は材料費小計に足さない（積上げは参考）
+        bought = others == 0 and built_now[i] > 0
+        erp_cell, own_cell = cell["製品の材料費（ERP）"], cell["製品自身の分"]
+        diff = "" if bought else f'+{cell["積上げ"]}-{cell["積上げ（現行）"]}'
         values = {
             "積上げ": Formula(f"=SUMPRODUCT(${price_col}${top}:${price_col}${bottom},{c}{top}:{c}{bottom})"),
             "積上げ（現行）": (Formula(f"=SUMPRODUCT(${now_col}${top}:${now_col}${bottom},{_column(at_col[i])}{top}:{_column(at_col[i])}{bottom})")
                          if pair else built_now[i]),
             "製品の材料費（ERP）": erp,
-            "製品自身の分": Formula(f'=IF({cell["製品の材料費（ERP）"]}="","",{cell["製品の材料費（ERP）"]}-{cell["積上げ（現行）"]})'),
-            "材料費小計": Formula(f'=IF({cell["製品の材料費（ERP）"]}="",{cell["積上げ"]},'
-                             f'{cell["製品の材料費（ERP）"]}+{cell["積上げ"]}-{cell["積上げ（現行）"]})'),
+            OTHERS: others,
+            "製品自身の分": Formula(f'=IF({erp_cell}="","",{erp_cell}-' + (cell[OTHERS] if others is not None else cell["積上げ（現行）"]) + ")"),
+            **{label: amounts[name] for name, label in COST_TEXTS if name in SELF_HEADS},
+            OTHER_OWN: (None if others is None else
+                        Formula(f'=IF({own_cell}="","",{own_cell}-' + "-".join(cell[x] for x in own_labels) + ")")),
+            "材料費小計": Formula(f'=IF({erp_cell}="",{cell["積上げ"]},{erp_cell}{diff})'),
             "加工費": own.processing, "償却費": own.amortization,
             "諸経費": Formula(f"=({cell['材料費小計']}+{cell['加工費']}+{cell['償却費']})*${price_col}${at_row['諸経費']}"),
             "材料費合計": Formula(f"={cell['材料費小計']}+{cell['加工費']}+{cell['償却費']}+{cell['諸経費']}"),
@@ -271,6 +288,21 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         if erp is None:
             marks[(foot + labels.index("製品の材料費（ERP）"), at_col[i])] = (BAD_FILL, "製品の材料費が未登録（積上げで計算）")
             checks.append(["製品の材料費が未登録", p, "原価の表に製品の材料費が無く、材料費小計は積上げで計算する"])
+        # レベル1の確かめ: 自身以外は、構成の積上げ（現行）と合うはず。合わない製品は確認してから使う
+        if bought:
+            why = "購入品の見立て（子があるのに自身以外が 0。部品の差は材料費小計に足さない）"
+            marks[(foot + labels.index(OTHERS), at_col[i])] = (BAD_FILL, why)
+            checks.append(["購入品の見立て", p, why])
+        elif others is not None and abs(others - built_now[i]) > CENT:
+            why = f"構成の積上げ（現行）{built_now[i]:,.2f} と合わない（確認してから使う）"
+            marks[(foot + labels.index(OTHERS), at_col[i])] = (BAD_FILL, why)
+            checks.append(["自身以外が積上げと合わない", p, f"自身以外 {others:,.2f}・{why}"])
+        if others is not None and erp is not None and not bought:  # 購入品の見立ては、全部が自身なので出さない
+            rest = erp - others - sum(amounts[n] or 0 for n in SELF_HEADS)
+            if abs(rest) > CENT:
+                why = f"取り込み外の自身が {rest:,.2f} ある"
+                marks[(foot + labels.index(OTHER_OWN), at_col[i])] = (OLD_FILL, why)
+                checks.append(["取り込み外の自身がある", p, why])
     rows += [lines[name] for name in labels]
     shown = head[grid_left:]
     if pair:
@@ -344,6 +376,19 @@ class _Deep(NamedTuple):
 
     levels: list[int] = []
     blocks: dict[int, tuple[int, int, int, Decimal]] = {}
+
+
+def _amount(ws: Workspace, code: str, name: str, checks: list[list[Any]]) -> Decimal | None:
+    """原価の表から取り込んだ金額の項目。空は None、数字として読めない物も None にして確認に出す。"""
+    text = (ws.attribute(code, name) or "").strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        return Decimal(text)
+    except ArithmeticError:
+        label = dict(COST_TEXTS)[name]
+        checks.append(["数字として読めない", code, f"{label}「{text}」（空として計算）"])
+        return None
 
 
 def _is_old(quoted: str | None, today: date) -> bool:

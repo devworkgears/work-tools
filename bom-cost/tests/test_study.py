@@ -18,6 +18,7 @@ from bomcost.model import BomLine, CostHead, CostRow, Item, Version, Volume
 from bomcost.store import Store
 from bomcost.structure import structure
 from bomcost.study import (
+    COST_TEXTS,
     after_places,
     calculate,
     change_effect,
@@ -569,8 +570,9 @@ class Attributes(unittest.TestCase):
                      "specification TEXT NOT NULL DEFAULT '')")
         store = StudyStore(conn)
         store.replace_bom(bom(), ALL, {"P1": {"model": "M1", "product_spec": "標準", "drawing": "D1"}})
-        self.assertEqual(store.load_attributes()["P1"], {"model": "M1", "product_spec": "標準", "drawing": "D1", "stuff": "", "quoted": ""})
-        self.assertEqual(store.load_attributes()["P2"], {"model": "", "product_spec": "", "drawing": "", "stuff": "", "quoted": ""})
+        costs = {name: "" for name, _ in COST_TEXTS}
+        self.assertEqual(store.load_attributes()["P1"], {"model": "M1", "product_spec": "標準", "drawing": "D1", "stuff": "", **costs})
+        self.assertEqual(store.load_attributes()["P2"], {"model": "", "product_spec": "", "drawing": "", "stuff": "", **costs})
         self.assertEqual(store.load_bom().items["P1"].lifecycle, "")
         conn.close()
 
@@ -946,7 +948,8 @@ class StudyApiFlow(unittest.TestCase):
         self.assertEqual(fields, {
             "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing", "stuff"],
             "bom_line": ["parent", "child", "quantity", "balloon", "branch"],
-            "cost": ["mbom_code", "material", "direct", "amortization", "processing", "quoted"],
+            "cost": ["mbom_code", "material", "direct", "amortization", "processing", "quoted",
+                     "own_other", "own_finish", "own_packing", "others_material", "material_subtotal"],
             "volume": ["product", "annual"]})
         self.assertEqual(preview["suggested"], "item")
         self.assertEqual(preview["tables"][0]["guess"], {"code": "品番", "name": "品名", "model": "系列"})

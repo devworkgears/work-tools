@@ -136,6 +136,52 @@ class Build(unittest.TestCase):
         self.assertIn(("製品の材料費が未登録", "P2"), checks)
         self.assertNotIn(("製品の材料費が未登録", "P1"), checks)
 
+    def foot_of(self, codes: list[str]) -> tuple[dict, dict, list]:
+        got = self.sheets(codes)
+        head, rows = got["構成と原価"]
+        grid = rows[:rows.index([None] * len(head))]
+        foot = {r[4]: r for r in rows[len(grid) + 1:]}
+        return foot, {name: rows.index(r) + 2 for name, r in foot.items()}, [(r[0], r[1], r[2]) for r in got["確認"][1]]
+
+    def test_the_own_heads_split_the_product_own_part_and_others_are_checked_at_level_one(self) -> None:
+        foot, _, _ = self.foot_of(["P1"])
+        built = foot["積上げ（現行）"][12]
+        v = bom()
+        v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50), CostHead.DIRECT: D(200)}))
+        v.add_cost(CostRow("P2", {CostHead.DIRECT: D(10)}))  # 原価の表の項目は、原価の行がある品番だけに付く
+        # P1: 自身以外は積上げと合い、自身は取り込む3つ（35）より 5 多い。P2: 子があるのに自身以外が 0（購入品の見立て）
+        self.store.replace_bom(v, ALL, {"P1": {"material_subtotal": str(built + 40), "others_material": str(built),
+                                               "own_other": "10", "own_finish": "20", "own_packing": "5"},
+                                        "P2": {"material_subtotal": "300", "others_material": "0"}})
+        foot, at, checks = self.foot_of(["P1", "P2"])
+        self.assertEqual(foot["製品の材料費（ERP）"][12:14], [built + 40, D(300)])
+        self.assertEqual(foot["自身以外の材料費小計"][12:14], [built, D(0)])
+        self.assertEqual([foot[n][12] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
+        own, erp = f'M{at["製品自身の分"]}', f'M{at["製品の材料費（ERP）"]}'
+        self.assertEqual(foot["製品自身の分"][12], f'=IF({erp}="","",{erp}-M{at["自身以外の材料費小計"]})')
+        self.assertEqual(foot["そのほかの自身"][12], f'=IF({own}="","",{own}-M{at["その他"]}-M{at["表面処理費"]}-M{at["包装費"]})')
+        # 購入品の見立ては、部品の差を材料費小計に足さない
+        self.assertEqual(foot["材料費小計"][13], f'=IF(N{at["製品の材料費（ERP）"]}="",N{at["積上げ"]},N{at["製品の材料費（ERP）"]})')
+        kinds = {(k, p) for k, p, _ in checks}
+        self.assertIn(("取り込み外の自身がある", "P1"), kinds)
+        self.assertIn(("購入品の見立て", "P2"), kinds)
+        self.assertNotIn(("取り込み外の自身がある", "P2"), kinds)  # 丸ごと買う物は全部が自身なので出さない
+        self.assertNotIn(("自身以外が積上げと合わない", "P1"), kinds)
+        # 自身以外が積上げと合わなければ確認に出す。数字として読めない値も出す
+        self.store.replace_bom(v, ALL, {"P1": {"material_subtotal": str(built + 35), "others_material": str(built + 1),
+                                               "own_other": "abc"}})
+        foot, _, checks = self.foot_of(["P1"])
+        kinds = {(k, p) for k, p, _ in checks}
+        self.assertIn(("自身以外が積上げと合わない", "P1"), kinds)
+        self.assertIn(("数字として読めない", "P1"), kinds)
+        self.assertIsNone(foot["その他"][12])
+
+    def test_without_the_new_heads_the_rows_stay_empty(self) -> None:
+        foot, at, checks = self.foot_of(["P1"])
+        self.assertEqual([foot[n][12] for n in ("自身以外の材料費小計", "その他", "そのほかの自身")], [None, None, None])
+        self.assertEqual(foot["製品自身の分"][12], f'=IF(M{at["製品の材料費（ERP）"]}="","",M{at["製品の材料費（ERP）"]}-M{at["積上げ（現行）"]})')
+        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない", "取り込み外の自身がある"})
+
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
         v = bom()
@@ -166,11 +212,14 @@ class Build(unittest.TestCase):
         from bomcost.studyapi import BomMap, import_tables
 
         items = Table("品目.csv", ("品番", "名称", "材料"), (("U", "u", "SPCC"),))
-        costs = Table("原価.csv", ("原価の品番", "材料費", "最終見積日"), (("123456010", "35", "2026-11-02"),))  # 設定の桁で 12345601 に戻る
+        costs = Table("原価.csv", ("原価の品番", "材料費", "最終見積日", "その他", "自身以外の材料費小計"),
+                      (("123456010", "35", "2026-11-02", "3", "30"),))  # 設定の桁で 12345601 に戻る
         read = import_tables([items, costs], [BomMap("item", {"code": "品番", "name": "名称", "stuff": "材料"}),
-                                              BomMap("cost", {"mbom_code": "原価の品番", "material": "材料費", "quoted": "最終見積日"})])
+                                              BomMap("cost", {"mbom_code": "原価の品番", "material": "材料費", "quoted": "最終見積日",
+                                                              "own_other": "その他", "others_material": "自身以外の材料費小計"})])
         self.assertEqual(read.attributes["U"]["stuff"], "SPCC")
-        self.assertEqual(read.attributes["12345601"], {"quoted": "2026-11-02"})
+        got = read.attributes["12345601"]
+        self.assertEqual([got.get(n) for n in ("quoted", "own_other", "others_material")], ["2026-11-02", "3", "30"])
 
     def book(self) -> Any:
         return load_openpyxl().load_workbook(io.BytesIO(save_workbook(write_sheets(build(self.store, ["P1", "P2"])))))

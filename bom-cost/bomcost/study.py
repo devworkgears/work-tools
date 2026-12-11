@@ -149,8 +149,12 @@ BOM_TABLES = ("item", "bom_line", "cost", "volume")
 # 品目の属性（足す時は後ろに足す。固めた版はその時の数だけ持つ）
 ATTRIBUTES: tuple[tuple[str, str], ...] = (("model", "系列"), ("product_spec", "タイプ"), ("drawing", "図面"), ("stuff", "材料"))
 FIRST_ATTRIBUTES = 3  # 材料を足す前の属性の数（その頃に固めた版を読むため）
-# 原価の表から取り込む文字の項目（品番ごとに属性と同じ辞書で読む。版には固めない）
-COST_TEXTS: tuple[tuple[str, str], ...] = (("quoted", "最終見積日"),)
+# 原価の表から取り込む、計算の費目でない項目（品番ごとに属性と同じ辞書で読む。版には固めない。足す時は後ろに足す）。
+# 最終見積日のほかは、製品の材料費小計の内訳（品番自身の費目・自身以外・材料費小計）で、Excel の製品の列に出す
+COST_TEXTS: tuple[tuple[str, str], ...] = (("quoted", "最終見積日"), ("own_other", "その他"), ("own_finish", "表面処理費"),
+                                           ("own_packing", "包装費"), ("others_material", "自身以外の材料費小計"),
+                                           ("material_subtotal", "材料費小計"))
+SELF_HEADS = ("own_other", "own_finish", "own_packing")  # 品番自身の費目（自身の費目の全部ではない）
 Attributes = dict[str, dict[str, str]]  # 品番 → 属性の名前 → 値（無い列は空文字）
 
 KEEP = object()  # 渡されなかった印（None と分ける）
