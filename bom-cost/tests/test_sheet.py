@@ -125,10 +125,10 @@ class Build(unittest.TestCase):
         foot = {r[4]: r for r in rows[len(grid) + 1:]}
         built = sum(r[9] * r[12] for r in grid if r[12] is not None)
         self.assertEqual(foot["積上げ（現行）"][12], built)
-        self.assertEqual(foot["製品の材料費（ERP）"][12:14], [D(500), None])
-        at = {name: rows.index(foot[name]) + 2 for name in ("積上げ", "積上げ（現行）", "製品の材料費（ERP）")}
-        self.assertEqual(foot["材料費小計"][12], f'=IF(M{at["製品の材料費（ERP）"]}="",M{at["積上げ"]},'
-                                                f'M{at["製品の材料費（ERP）"]}+M{at["積上げ"]}-M{at["積上げ（現行）"]})')
+        self.assertEqual(foot["材料費（ERP）"][12:14], [D(500), None])
+        at = {name: rows.index(foot[name]) + 2 for name in ("積上げ", "積上げ（現行）", "材料費（ERP）")}
+        self.assertEqual(foot["材料費小計"][12], f'=IF(M{at["材料費（ERP）"]}="",M{at["積上げ"]},'
+                                                f'M{at["材料費（ERP）"]}+M{at["積上げ"]}-M{at["積上げ（現行）"]})')
         # 打ち替える前の製造原価は、ERP の材料費で計算したシステムの値と同じ
         now = breakdown(D(500), registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
         self.assertEqual(foot["製造原価（現行）"][12], now)
@@ -147,40 +147,46 @@ class Build(unittest.TestCase):
         foot, _, _ = self.foot_of(["P1"])
         built = foot["積上げ（現行）"][12]
         v = bom()
-        v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50), CostHead.DIRECT: D(200)}))
-        v.add_cost(CostRow("P2", {CostHead.DIRECT: D(10)}))  # 原価の表の項目は、原価の行がある品番だけに付く
-        # P1: 自身以外は積上げと合い、自身は取り込む3つ（35）より 5 多い。P2: 子があるのに自身以外が 0（購入品の見立て）
-        self.store.replace_bom(v, ALL, {"P1": {"material_subtotal": str(built + 40), "others_material": str(built),
+        v.add_cost(CostRow("P1", {CostHead.MATERIAL: built + 40, CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
+                                  CostHead.DIRECT: D(200)}))
+        v.add_cost(CostRow("P2", {CostHead.MATERIAL: D(300)}))  # 原価の表の項目は、原価の行がある品番だけに付く
+        # P1: 自身(40)＋自身以外は材料費と合い、自身以外は積上げと合い、自身は取り込む3つ（35）より 5 多い。
+        # P2: 子があるのに自身以外が 0（購入品の見立て）
+        self.store.replace_bom(v, ALL, {"P1": {"own_material": "40", "others_material": str(built),
                                                "own_other": "10", "own_finish": "20", "own_packing": "5"},
-                                        "P2": {"material_subtotal": "300", "others_material": "0"}})
+                                        "P2": {"others_material": "0"}})
         foot, at, checks = self.foot_of(["P1", "P2"])
-        self.assertEqual(foot["製品の材料費（ERP）"][12:14], [built + 40, D(300)])
-        self.assertEqual(foot["自身以外の材料費小計"][12:14], [built, D(0)])
+        self.assertEqual(foot["材料費（ERP）"][12:14], [built + 40, D(300)])
+        self.assertEqual(foot["材料費（自身以外）"][12:14], [built, D(0)])
+        self.assertEqual(foot["材料費（自身）"][12], D(40))  # 取り込んだ値をそのまま出す
         self.assertEqual([foot[n][12] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
-        own, erp = f'M{at["製品自身の分"]}', f'M{at["製品の材料費（ERP）"]}'
-        self.assertEqual(foot["製品自身の分"][12], f'=IF({erp}="","",{erp}-M{at["自身以外の材料費小計"]})')
+        own, erp = f'M{at["材料費（自身）"]}', f'M{at["材料費（ERP）"]}'
         self.assertEqual(foot["そのほかの自身"][12], f'=IF({own}="","",{own}-M{at["その他"]}-M{at["表面処理費"]}-M{at["包装費"]})')
+        # 自身を取り込んでいない製品は ERP − 自身以外 で出す
+        self.assertEqual(foot["材料費（自身）"][13], f'=IF(N{at["材料費（ERP）"]}="","",N{at["材料費（ERP）"]}-N{at["材料費（自身以外）"]})')
         # 購入品の見立ては、部品の差を材料費小計に足さない
-        self.assertEqual(foot["材料費小計"][13], f'=IF(N{at["製品の材料費（ERP）"]}="",N{at["積上げ"]},N{at["製品の材料費（ERP）"]})')
+        self.assertEqual(foot["材料費小計"][13], f'=IF(N{at["材料費（ERP）"]}="",N{at["積上げ"]},N{at["材料費（ERP）"]})')
         kinds = {(k, p) for k, p, _ in checks}
         self.assertIn(("取り込み外の自身がある", "P1"), kinds)
         self.assertIn(("購入品の見立て", "P2"), kinds)
         self.assertNotIn(("取り込み外の自身がある", "P2"), kinds)  # 丸ごと買う物は全部が自身なので出さない
         self.assertNotIn(("自身以外が積上げと合わない", "P1"), kinds)
-        # 自身以外が積上げと合わなければ確認に出す。数字として読めない値も出す
-        self.store.replace_bom(v, ALL, {"P1": {"material_subtotal": str(built + 35), "others_material": str(built + 1),
-                                               "own_other": "abc"}})
+        self.assertNotIn(("自身＋自身以外が材料費と合わない", "P1"), kinds)
+        # 自身以外が積上げと、自身＋自身以外が材料費と合わなければ確認に出す。数字として読めない値も出す
+        self.store.replace_bom(v, ALL, {"P1": {"own_material": "30", "others_material": str(built + 1), "own_other": "abc"}})
         foot, _, checks = self.foot_of(["P1"])
         kinds = {(k, p) for k, p, _ in checks}
         self.assertIn(("自身以外が積上げと合わない", "P1"), kinds)
+        self.assertIn(("自身＋自身以外が材料費と合わない", "P1"), kinds)
         self.assertIn(("数字として読めない", "P1"), kinds)
         self.assertIsNone(foot["その他"][12])
 
     def test_without_the_new_heads_the_rows_stay_empty(self) -> None:
         foot, at, checks = self.foot_of(["P1"])
-        self.assertEqual([foot[n][12] for n in ("自身以外の材料費小計", "その他", "そのほかの自身")], [None, None, None])
-        self.assertEqual(foot["製品自身の分"][12], f'=IF(M{at["製品の材料費（ERP）"]}="","",M{at["製品の材料費（ERP）"]}-M{at["積上げ（現行）"]})')
-        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない", "取り込み外の自身がある"})
+        self.assertEqual([foot[n][12] for n in ("材料費（自身以外）", "その他", "そのほかの自身")], [None, None, None])
+        self.assertEqual(foot["材料費（自身）"][12], f'=IF(M{at["材料費（ERP）"]}="","",M{at["材料費（ERP）"]}-M{at["積上げ（現行）"]})')
+        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない", "取り込み外の自身がある",
+                                                    "自身＋自身以外が材料費と合わない"})
 
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
@@ -212,11 +218,11 @@ class Build(unittest.TestCase):
         from bomcost.studyapi import BomMap, import_tables
 
         items = Table("品目.csv", ("品番", "名称", "材料"), (("U", "u", "SPCC"),))
-        costs = Table("原価.csv", ("原価の品番", "材料費", "最終見積日", "その他", "自身以外の材料費小計"),
+        costs = Table("原価.csv", ("原価の品番", "材料費", "最終見積日", "その他", "材料費（自身以外）"),
                       (("123456010", "35", "2026-11-02", "3", "30"),))  # 設定の桁で 12345601 に戻る
         read = import_tables([items, costs], [BomMap("item", {"code": "品番", "name": "名称", "stuff": "材料"}),
                                               BomMap("cost", {"mbom_code": "原価の品番", "material": "材料費", "quoted": "最終見積日",
-                                                              "own_other": "その他", "others_material": "自身以外の材料費小計"})])
+                                                              "own_other": "その他", "others_material": "材料費（自身以外）"})])
         self.assertEqual(read.attributes["U"]["stuff"], "SPCC")
         got = read.attributes["12345601"]
         self.assertEqual([got.get(n) for n in ("quoted", "own_other", "others_material")], ["2026-11-02", "3", "30"])
