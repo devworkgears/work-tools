@@ -205,9 +205,23 @@ class Build(unittest.TestCase):
             code = head.index("品番")
             self.assertEqual({r[code]: r[at] for r in rows if r[code] in ("U", "K")}, {"U": "SPCC", "K": None}, name)
         head, made = got["品目（製品）"]
-        self.assertEqual(head, ["品番", "名称", "仕様", "材料", "最終見積日", "年間台数", "材料費", "製造原価"])
+        # 製品は仕様・材料を持たず、費目を製造原価まで並べる（率は計算条件のシートのセルを見る式）
+        self.assertEqual(head, ["品番", "名称", "最終見積日", "年間台数", "材料費", "加工費", "償却費", "諸経費", "材料費合計",
+                                "間接費", "直接費", "製造原価"])
         self.assertEqual([r[0] for r in made], ["P1", "P2"])
-        self.assertEqual(made[0][3:6], [None, "2026-10-01", D(1000)])
+        self.assertEqual(made[0][2:4], ["2026-10-01", D(1000)])
+        self.assertEqual(made[0][5:7], [D(100), None])
+        conditions = got["計算条件"][1]
+        rows = {r[2]: i + 2 for i, r in enumerate(conditions) if r[0] == "率"}
+        self.assertEqual(made[0][7], f"=(E2+F2+G2)*'計算条件'!$D${rows['諸経費']}")
+        self.assertEqual(made[1][9], f"=I3*'計算条件'!$D${rows['間接費']}")
+        self.assertEqual(made[0][11], "=I2+J2+K2")
+        # 式で出した製造原価は、システムの計算の値と同じ
+        material, own, rates = made[0][4], registered_own(self.store.load_bom(), "P1"), settings.rates()
+        base = material + own.processing + (own.amortization or 0)
+        total = base * (1 + rates.adjustment)
+        self.assertEqual(total * (1 + rates.indirect) + (own.direct or 0),
+                         breakdown(material, own, rates=rates).value(Head.MANUFACTURING))
         parts = {r[0]: r for r in got["品目（部品）"][1]}
         self.assertNotIn("P1", parts)
         self.assertEqual(parts["U"][3:5], ["SPCC", None])

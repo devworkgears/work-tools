@@ -119,6 +119,11 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
     rates = ws.use_rates()
     sheets: list[Sheet] = []
     now_sheet: list[Sheet] = []
+    conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
+                  ["出力", None, "品番の一覧", source or None, None],
+                  *imported_rows(store.imported_at()),
+                  ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
+    rate_cells = (f"'計算条件'!$D${len(conditions)}", f"'計算条件'!$D${len(conditions) + 1}")  # 見出しの1行を足した行番号
     if products:
         grid, grid_rows = _grid(ws, products, rates, checks, now_sheet=NOW_SHEET)
         flat, flat_rows = _grid(ws, products, rates, [], balloon=False, now_sheet=NOW_FLAT)
@@ -127,11 +132,7 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
         now_sheet = [(name, g[1], [[None if isinstance(v, Formula) else v for v in r] for r in found], SheetStyle(hidden=True))
                      for name, g, found in ((NOW_SHEET, grid, grid_rows), (NOW_FLAT, flat, flat_rows), (NOW_DEEP, deep, deep_rows))]
         for name, head, rows in whole_structure(ws, PLAN):
-            sheets += _item_sheets(ws, products, rates, rows) if name == "品目" else [("構成（全階層）", head, rows)]
-    conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
-                  ["出力", None, "品番の一覧", source or None, None],
-                  *imported_rows(store.imported_at()),
-                  ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
+            sheets += _item_sheets(ws, products, rows, rate_cells) if name == "品目" else [("構成（全階層）", head, rows)]
     for p in products:
         annual = annual_of(ws, p)
         conditions.append(["年間台数", p, None, annual, "部品表" if annual is not None else "未登録"])
@@ -332,22 +333,26 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
 
 
 ITEM_HEAD = ["品番", "名称", "仕様", "材料", "最終見積日", "年間台数", "材料費", "製造原価"]
+# 品目（製品）の列。材料費から製造原価までは、構成と原価の下の行と同じ式（率は計算条件のシートを見る）
+PRODUCT_HEAD = ["品番", "名称", "最終見積日", "年間台数", "材料費", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価"]
 
 
-def _item_sheets(ws: Workspace, products: list[str], rates: settings.Rates, parts: list[list[Any]]) -> list[Sheet]:
-    """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・材料費・製造原価）。"""
+def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], rate_cells: tuple[str, str]) -> list[Sheet]:
+    """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・材料費・製造原価）。
+    rate_cells は諸経費と間接費の率のセル（計算条件のシート）。未登録の費目は空（0 として計算）。"""
     def extra(code: str) -> list[Any]:
         return [ws.attribute(code, "stuff") or None, ws.attribute(code, "quoted") or None, annual_of(ws, code)]
 
+    adjustment, indirect = rate_cells
     prices = Prices(ws.bom)
     made = []
-    for p in products:
-        item = ws.bom.items[p]
-        material = prices.of(p).value
-        now = None if material is None else breakdown(material, registered_own(ws.bom, p), rates=rates).value(Head.MANUFACTURING)
-        made.append([p, item.name, item.specification or None, *extra(p), material, now])
+    for r, p in enumerate(products, start=2):
+        own = registered_own(ws.bom, p)
+        made.append([p, ws.bom.items[p].name, ws.attribute(p, "quoted") or None, annual_of(ws, p), prices.of(p).value,
+                     own.processing, own.amortization, Formula(f"=(E{r}+F{r}+G{r})*{adjustment}"), Formula(f"=E{r}+F{r}+G{r}+H{r}"),
+                     Formula(f"=I{r}*{indirect}"), own.direct, Formula(f"=I{r}+J{r}+K{r}")])
     bought = [[code, name, spec or None, *extra(code), material, now] for code, name, spec, material, now in parts]
-    return [("品目（製品）", ITEM_HEAD, made), ("品目（部品）", ITEM_HEAD, bought)]
+    return [("品目（製品）", PRODUCT_HEAD, made), ("品目（部品）", ITEM_HEAD, bought)]
 
 
 def _with_stuff(ws: Workspace, head: list[str], grid: list[Any], code: int) -> tuple[list[str], list[Any]]:
