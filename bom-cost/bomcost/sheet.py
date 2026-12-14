@@ -9,7 +9,7 @@
                  下の材料費小計は、単価 × 数量の縦の合計（積上げ）＋ 品番自身の費目 ＋ 調整（現行で ERP の材料費に合わせる値）。
                  そこから製造原価・現行との差（と %）・年間の影響までを式で出す。
                  数量を打ち替えると、隠したシート（現行）と比べて色が付く
-    品目（製品） 製品の費目（式）と、ERP の材料費との見比べ（自身・自身以外・積上げ（現行）・ERP との差。合わない所に色）
+    品目（製品） 製品の費目を原価の表（ERP）の値のまま（式は無い。自身・自身以外が材料費や積上げと合わない所に色）
     構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は灰色。下の行も両方を式で出し、差は引き算）
     構成と原価（2列・風船なし） 2列の形から風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形
     構成（全階層） 組立品の中の段まで開いた、眺める一覧（式・畳み無し。フィルタ付き。製品の列は1台あたりの数量）
@@ -123,14 +123,13 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
                   ["出力", None, "品番の一覧", source or None, None],
                   *imported_rows(store.imported_at()),
                   ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
-    rate_cells = (f"'計算条件'!$D${len(conditions)}", f"'計算条件'!$D${len(conditions) + 1}")  # 見出しの1行を足した行番号
     if products:
         grid, grid_rows = _grid(ws, products, rates, checks, now_sheet=NOW_SHEET)
         sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], _grid(ws, products, rates, [], pair=True, balloon=False)[0],
                    _deep_list(ws, products)]
         now_sheet = [(NOW_SHEET, grid[1], [[None if isinstance(v, Formula) else v for v in r] for r in grid_rows], SheetStyle(hidden=True))]
         items = next(rows for name, _, rows in whole_structure(ws, PLAN) if name == "品目")
-        sheets += _item_sheets(ws, products, items, rate_cells, checks)
+        sheets += _item_sheets(ws, products, items, checks)
     for p in products:
         annual = annual_of(ws, p)
         conditions.append(["年間台数", p, None, annual, "部品表" if annual is not None else "未登録"])
@@ -208,7 +207,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     foot = len(rows) + 1  # 見出しを除いた行の位置（0 から）で、1行あけた次
     # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ 調整。調整は現行で ERP の材料費に合わせる決まった額なので、
     # 打ち替えなければ ERP の値になり、打ち替えた分だけ動く（ERP の材料費が無い製品は調整が空）
-    own_labels = [label for name, label in COST_TEXTS if name in SELF_HEADS]
+    own_labels = OWN_LABELS
     # pair の時は、現行の列にも同じ式で出し、差は 変更後 − 現行（どのセルを打ち替えても差に効く。製造原価（現行）の行は要らない）
     labels = ["積上げ", *own_labels, ADJUST, "材料費小計", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
               *([] if pair else ["製造原価（現行）"]), "差", "差（%）", "年間台数", "年間の影響"]
@@ -292,8 +291,7 @@ DEEP_HEAD = ["段", "風船", "サブ番号", "品番", "名称", "仕様", "材
 
 def _deep_list(ws: Workspace, products: list[str]) -> Sheet:
     """構成（全階層）: 製品の直下の行（構成と原価と同じ並び）の下に、組立品の中の段を開いて並べる、眺める一覧。
-    式も行の畳みも無く、見出しにフィルタ（段で絞れる）。製品の列は製品1台あたりの数量（親あたり数量 × 上の段の製品の数量）。
-    名称は段に応じて字下げする。"""
+    式も行の畳みも無く、見出しにフィルタ（段で絞れる）。製品の列は製品1台あたりの数量（親あたり数量 × 上の段の製品の数量）。"""
     head, grid = _rewrite_grid(ws, PLAN, products)
     left = len(head) - len(products)  # 風船〜状態の数
     prices = Prices(ws.bom)
@@ -318,7 +316,6 @@ def _deep_list(ws: Workspace, products: list[str]) -> Sheet:
         line(1, (g.values[0], g.values[1]), part, None, quantities)
         expand(part, 1, quantities, frozenset())
     names = [*DEEP_HEAD, *head[left:]]
-    name_col = DEEP_HEAD.index("名称") + 1
 
     def paint(sheet: Any) -> None:
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -329,46 +326,35 @@ def _deep_list(ws: Workspace, products: list[str]) -> Sheet:
             cell.alignment = Alignment(wrap_text=True, vertical="center")
             sheet.column_dimensions[_column(c)].width = ([5, 6, 8, 14, 26, 18, 12, 7, 9, 11] + [12] * len(products))[c - 1]
         sheet.row_dimensions[1].height = 45
-        for r, row in enumerate(rows, start=2):
-            if row[0] > 1:
-                sheet.cell(row=r, column=name_col).alignment = Alignment(indent=row[0] - 1)
+        for r in range(2, len(rows) + 2):
             sheet.cell(row=r, column=len(DEEP_HEAD)).number_format = MONEY
 
     return (DEEP_LIST, names, rows, SheetStyle(freeze=f"{_column(len(DEEP_HEAD) + 1)}2", autofilter=True, paint=paint))
 
 
-ITEM_HEAD = ["品番", "名称", "仕様", "材料", "最終見積日", "年間台数", "材料費", "製造原価"]
-# 品目（製品）の列。材料費から製造原価までは式（率は計算条件のシートを見る）。右の4列は ERP の材料費との見比べ
-ERP_GAP = "ERP との差"  # 製品の材料費 − 積上げ（現行）− 品番自身の費目。構成と原価の調整の行と同じ額
-PRODUCT_HEAD = ["品番", "名称", "最終見積日", "年間台数", "材料費", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
-                OWN, OTHERS, "積上げ（現行）", ERP_GAP]
+ITEM_HEAD = ["品番", "名称", "仕様", "材料", "年間台数", "最終見積日", "材料費"]
+# 品目（製品）の列。どれも原価の表（ERP）の値をそのまま出す（式は無い）
+OWN_LABELS = [label for name, label in COST_TEXTS if name in SELF_HEADS]
+PRODUCT_HEAD = ["品番", "名称", "年間台数", "最終見積日", *OWN_LABELS, OWN, OTHERS, "材料費", "加工費", "償却費", "諸経費", "材料費合計",
+                "間接費", "直接費", "製造原価"]
 
 
-def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], rate_cells: tuple[str, str],
-                 checks: list[list[Any]]) -> list[Sheet]:
-    """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・材料費・製造原価）。
-    rate_cells は諸経費と間接費の率のセル（計算条件のシート）。未登録の費目は空（0 として計算）。
-    製品は ERP の材料費と、材料費（自身）・材料費（自身以外）・積上げ（現行）を見比べ、合わない所に色を付けて確認に出す。"""
-    def extra(code: str) -> list[Any]:
-        return [ws.attribute(code, "stuff") or None, ws.attribute(code, "quoted") or None, annual_of(ws, code)]
-
-    adjustment, indirect = rate_cells
+def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], checks: list[list[Any]]) -> list[Sheet]:
+    """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・…）。値は原価の表のまま（未登録は空）。
+    製品は ERP の材料費と、材料費（自身）・材料費（自身以外）・構成の積上げ（現行）を見比べ、合わない所に色を付けて確認に出す。"""
     prices = Prices(ws.bom)
     made: list[list[Any]] = []
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
     col = {name: i for i, name in enumerate(PRODUCT_HEAD)}
     for at, p in enumerate(products):
-        r = at + 2
-        own = registered_own(ws.bom, p)
         erp = ws.bom.cost_value(p, CostHead.MATERIAL)
         others, self_part = (_amount(ws, p, n, checks) for n in ("others_material", "own_material"))
-        heads = sum(_amount(ws, p, n, []) or 0 for n in SELF_HEADS)
         built = sum(((prices.of(line.child).value or 0) * line.quantity for line in ws.bom.children(p)), Decimal(0))
-        gap = None if erp is None else erp - built - heads
-        made.append([p, ws.bom.items[p].name, ws.attribute(p, "quoted") or None, annual_of(ws, p), prices.of(p).value,
-                     own.processing, own.amortization, Formula(f"=(E{r}+F{r}+G{r})*{adjustment}"), Formula(f"=E{r}+F{r}+G{r}+H{r}"),
-                     Formula(f"=I{r}*{indirect}"), own.direct, Formula(f"=I{r}+J{r}+K{r}"),
-                     self_part, others, built, gap])
+        made.append([p, ws.bom.items[p].name, annual_of(ws, p), ws.attribute(p, "quoted") or None,
+                     *(_amount(ws, p, n, []) for n in SELF_HEADS), self_part, others, erp,
+                     *(ws.bom.cost_value(p, h) for h in (CostHead.PROCESSING, CostHead.AMORTIZATION, CostHead.ADJUSTMENT)),
+                     _amount(ws, p, "material_total", checks),
+                     *(ws.bom.cost_value(p, h) for h in (CostHead.INDIRECT, CostHead.DIRECT, CostHead.MANUFACTURING))])
 
         def mark(name: str, kind: str, why: str, fill: str = BAD_FILL) -> None:
             marks[(at, col[name])] = (fill, why)
@@ -383,9 +369,9 @@ def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], rat
             mark(OTHERS, "自身以外が積上げと合わない", f"自身以外 {others:,.2f} が構成の積上げ（現行）{built:,.2f} と合わない")
         if self_part is not None and others is not None and erp is not None and abs(self_part + others - erp) > CENT:
             mark(OWN, "自身＋自身以外が材料費と合わない", f"自身＋自身以外 {self_part + others:,.2f} が材料費 {erp:,.2f} と合わない")
-        if gap is not None and abs(gap) > CENT:
-            mark(ERP_GAP, "ERP との差がある", f"材料費小計（現行）が ERP の材料費と {gap:,.2f} 違う", OLD_FILL)
-    bought = [[code, name, spec or None, *extra(code), material, now] for code, name, spec, material, now in parts]
+    bought = [[code, name, spec or None, ws.attribute(code, "stuff") or None, annual_of(ws, code), ws.attribute(code, "quoted") or None,
+               ws.bom.cost_value(code, CostHead.MATERIAL) if code in ws.bom.items else None]
+              for code, name, spec, *_ in parts]
     # 最終見積日が OLD_QUOTE_DAYS 日より前なら色（単価が目安でしかない印）
     today, old = date.today(), (OLD_FILL, f"見積から{OLD_QUOTE_DAYS}日より前")
     at_made, at_bought = PRODUCT_HEAD.index("最終見積日"), ITEM_HEAD.index("最終見積日")

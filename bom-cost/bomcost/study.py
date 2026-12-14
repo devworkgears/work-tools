@@ -153,7 +153,7 @@ FIRST_ATTRIBUTES = 3  # 材料を足す前の属性の数（その頃に固め�
 # 最終見積日のほかは、材料費の内訳（材料費 ＝ 自身 ＋ 自身以外。自身のうちの品番自身の費目）で、Excel の製品の列に出す
 COST_TEXTS: tuple[tuple[str, str], ...] = (("quoted", "最終見積日"), ("own_other", "その他"), ("own_finish", "表面処理費"),
                                            ("own_packing", "包装費"), ("others_material", "材料費（自身以外）"),
-                                           ("own_material", "材料費（自身）"))
+                                           ("own_material", "材料費（自身）"), ("material_total", "材料費合計"))
 SELF_HEADS = ("own_other", "own_finish", "own_packing")  # 品番自身の費目（自身の費目の全部ではない）
 Attributes = dict[str, dict[str, str]]  # 品番 → 属性の名前 → 値（無い列は空文字）
 

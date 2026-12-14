@@ -948,8 +948,8 @@ class StudyApiFlow(unittest.TestCase):
         self.assertEqual(fields, {
             "item": ["code", "name", "specification", "lifecycle", "model", "product_spec", "drawing", "stuff"],
             "bom_line": ["parent", "child", "quantity", "balloon", "branch"],
-            "cost": ["mbom_code", "material", "direct", "amortization", "processing", "quoted",
-                     "own_other", "own_finish", "own_packing", "others_material", "own_material"],
+            "cost": ["mbom_code", "material", "direct", "indirect", "adjustment", "amortization", "manufacturing", "processing",
+                     "quoted", "own_other", "own_finish", "own_packing", "others_material", "own_material", "material_total"],
             "volume": ["product", "annual"]})
         self.assertEqual(preview["suggested"], "item")
         self.assertEqual(preview["tables"][0]["guess"], {"code": "品番", "name": "品名", "model": "系列"})

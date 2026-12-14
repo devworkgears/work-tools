@@ -161,7 +161,8 @@ BOM_FIELDS: dict[str, tuple[FieldSpec, ...]] = {
     # 風船番号の列を使わないと、同じ部品の2か所が1行に畳まれて数量が減る（空欄の行はあってよい）
     "bom_line": tuple(replace(f, required=True) if f.name == "balloon" else f
                       for f in TABLE_FIELDS["bom_line"] if f.name != "level"),
-    "cost": (*(f for f in TABLE_FIELDS["cost"] if f.name in ("mbom_code", "material", "direct", "amortization", "processing")),
+    "cost": (*(f for f in TABLE_FIELDS["cost"] if f.name in ("mbom_code", "material", "direct", "amortization", "processing",
+                                                              "adjustment", "indirect", "manufacturing")),
              *(FieldSpec(name, label, False) for name, label in COST_TEXTS)),
     "volume": TABLE_FIELDS["volume"],
 }

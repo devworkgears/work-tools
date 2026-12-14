@@ -168,13 +168,11 @@ class Build(unittest.TestCase):
         got = build(self.store, ["P1", "P2"])
         name, head, made, style = next(s for s in got if s[0] == "品目（製品）")
         tail = head.index("材料費（自身）")
-        self.assertEqual(head[tail:], ["材料費（自身）", "材料費（自身以外）", "積上げ（現行）", "ERP との差"])
-        self.assertEqual(made[0][tail:], [D(40), built, built, D(5)])
+        self.assertEqual(head[tail:tail + 2], ["材料費（自身）", "材料費（自身以外）"])
+        self.assertEqual(made[0][tail:tail + 2], [D(40), built])
         self.assertEqual(made[1][tail + 1], D(0))
-        self.assertIn((0, tail + 3), style.marks)  # ERP との差に色
         self.assertIn((1, tail + 1), style.marks)  # 購入品の見立ては自身以外に色
         kinds = {(r[0], r[1]) for r in next(s for s in got if s[0] == "確認")[2]}
-        self.assertIn(("ERP との差がある", "P1"), kinds)
         self.assertIn(("購入品の見立て", "P2"), kinds)
         self.assertNotIn(("自身以外が積上げと合わない", "P1"), kinds)
         self.assertNotIn(("自身＋自身以外が材料費と合わない", "P1"), kinds)
@@ -193,16 +191,19 @@ class Build(unittest.TestCase):
     def test_without_the_new_heads_nothing_is_checked(self) -> None:
         foot, at, checks = self.foot_of(["P1"])
         self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [None, None, None])
-        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない", "ERP との差がある",
+        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない",
                                                     "自身＋自身以外が材料費と合わない"})
 
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
         v = bom()
         v.add_volume(Volume("P1", D(1000)))
-        v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100)}))
+        v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.ADJUSTMENT: D(30),
+                                  CostHead.INDIRECT: D(40), CostHead.MANUFACTURING: D(900)}))
+        v.add_cost(CostRow("K", {CostHead.MATERIAL: D(7)}))
         # 最終見積日は原価の表の項目なので、原価の行のある品番だけ残る（Q は原価の行が無い）
-        self.store.replace_bom(v, ALL, {"U": {"stuff": "SPCC"}, "K": {"quoted": "2026-11-02"}, "P1": {"quoted": "2026-10-01"},
+        self.store.replace_bom(v, ALL, {"U": {"stuff": "SPCC"}, "K": {"quoted": "2026-11-02"},
+                                        "P1": {"quoted": "2026-10-01", "own_other": "10", "material_total": "650"},
                                         "Q": {"quoted": "2026-01-01"}})
         self.assertNotIn("Q", self.store.load_attributes())
         got = self.sheets(["P1", "P2"])
@@ -213,27 +214,20 @@ class Build(unittest.TestCase):
             code = head.index("品番")
             self.assertEqual({r[code]: r[at] for r in rows if r[code] in ("U", "K")}, {"U": "SPCC", "K": None}, name)
         head, made = got["品目（製品）"]
-        # 製品は仕様・材料を持たず、費目を製造原価まで並べる（率は計算条件のシートのセルを見る式）
-        self.assertEqual(head, ["品番", "名称", "最終見積日", "年間台数", "材料費", "加工費", "償却費", "諸経費", "材料費合計",
-                                "間接費", "直接費", "製造原価", "材料費（自身）", "材料費（自身以外）", "積上げ（現行）", "ERP との差"])
+        # 製品は仕様・材料を持たず、費目を製造原価まで、原価の表（ERP）の値のまま並べる（式は無い・未登録は空）
+        self.assertEqual(head, ["品番", "名称", "年間台数", "最終見積日", "その他", "表面処理費", "包装費", "材料費（自身）",
+                                "材料費（自身以外）", "材料費", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価"])
         self.assertEqual([r[0] for r in made], ["P1", "P2"])
-        self.assertEqual(made[0][2:4], ["2026-10-01", D(1000)])
-        self.assertEqual(made[0][5:7], [D(100), None])
-        conditions = got["計算条件"][1]
-        rows = {r[2]: i + 2 for i, r in enumerate(conditions) if r[0] == "率"}
-        self.assertEqual(made[0][7], f"=(E2+F2+G2)*'計算条件'!$D${rows['諸経費']}")
-        self.assertEqual(made[1][9], f"=I3*'計算条件'!$D${rows['間接費']}")
-        self.assertEqual(made[0][11], "=I2+J2+K2")
-        # 式で出した製造原価は、システムの計算の値と同じ
-        material, own, rates = made[0][4], registered_own(self.store.load_bom(), "P1"), settings.rates()
-        base = material + own.processing + (own.amortization or 0)
-        total = base * (1 + rates.adjustment)
-        self.assertEqual(total * (1 + rates.indirect) + (own.direct or 0),
-                         breakdown(material, own, rates=rates).value(Head.MANUFACTURING))
-        parts = {r[0]: r for r in got["品目（部品）"][1]}
+        self.assertEqual(made[0], ["P1", "P1 の名称", D(1000), "2026-10-01", D(10), None, None, None, None,
+                                   D(500), D(100), None, D(30), D(650), D(40), None, D(900)])
+        self.assertFalse([x for r in made for x in r if isinstance(x, str) and x.startswith("=")])
+        head, bought = got["品目（部品）"]
+        self.assertEqual(head, ["品番", "名称", "仕様", "材料", "年間台数", "最終見積日", "材料費"])
+        parts = {r[0]: r for r in bought}
         self.assertNotIn("P1", parts)
-        self.assertEqual(parts["U"][3:5], ["SPCC", None])
-        self.assertEqual(parts["K"][3:5], [None, "2026-11-02"])
+        self.assertEqual(parts["U"][3], "SPCC")
+        self.assertEqual(parts["K"][3:], [None, None, "2026-11-02", D(7)])  # 材料費は原価の表の値（積み上げない）
+        self.assertIsNone(parts["U"][6])
 
     def test_the_quote_date_is_read_from_the_cost_table_and_stuff_from_the_items(self) -> None:
         from bomcost.importer import Table
@@ -310,7 +304,7 @@ class Build(unittest.TestCase):
         self.assertEqual([sheet.cell(row=rows[(2, "K")], column=c).value for c in (11, 12)], [2, 4])
         self.assertEqual([sheet.cell(row=u, column=c).value for c in (9, 11, 12)], [None, 1, 2])
         self.assertEqual(sheet.cell(row=u, column=10).value, Prices(self.store.load_bom()).of("U").value)
-        self.assertEqual(sheet.cell(row=b, column=5).alignment.indent, 2)  # 名称は段に応じて字下げ
+        self.assertFalse(sheet.cell(row=b, column=5).alignment.indent)  # 名称は字下げしない（段は段の列で見る）
         # 式も行の畳みも無く、フィルタで絞る
         values = [sheet.cell(row=r, column=c).value for r in range(2, sheet.max_row + 1) for c in range(1, 13)]
         self.assertFalse([x for x in values if isinstance(x, str) and x.startswith("=")])
@@ -326,7 +320,7 @@ class Build(unittest.TestCase):
         book = self.book()
         for name in ("構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）"):
             self.assertNotIn("最終見積日", [c.value for c in book[name][1]], name)
-        for name, key, at in (("品目（部品）", "K", 5), ("品目（製品）", "P1", 3)):
+        for name, key, at in (("品目（部品）", "K", 6), ("品目（製品）", "P1", 4)):
             sheet = book[name]
             self.assertEqual(sheet.cell(row=1, column=at).value, "最終見積日")
             rows = {sheet.cell(row=r, column=1).value: r for r in range(2, sheet.max_row + 1)}
@@ -334,7 +328,7 @@ class Build(unittest.TestCase):
             self.assertTrue(sheet.cell(row=rows[key], column=at).fill.fgColor.rgb.endswith("FCE4D6"), name)
         parts = book["品目（部品）"]
         s = next(r for r in range(2, parts.max_row + 1) if parts.cell(row=r, column=1).value == "S")
-        self.assertFalse(parts.cell(row=s, column=5).fill.fgColor.rgb.endswith("FCE4D6"))
+        self.assertFalse(parts.cell(row=s, column=6).fill.fgColor.rgb.endswith("FCE4D6"))
 
     def test_the_same_part_under_two_balloons_becomes_one_row(self) -> None:
         from bomcost.sheet import _without_balloon
