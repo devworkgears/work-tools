@@ -369,9 +369,17 @@ class Build(unittest.TestCase):
         last = cells[None] - 1
         for r in range(2, last + 1):
             self.assertEqual(sheet.cell(row=r, column=13).value, sheet.cell(row=r, column=14).value)
-        # 下の値は変更後の列に置く
+        # 下の行は現行の列にも同じ式で出し、差は 変更後 − 現行。変更後の費目は現行の列のセルを見る
         self.assertEqual(sheet.cell(row=cells["積上げ"], column=16).value, f"=SUMPRODUCT($J$2:$J${last},P2:P{last})")
-        self.assertIsNone(sheet.cell(row=cells["積上げ"], column=15).value)
+        self.assertEqual(sheet.cell(row=cells["積上げ"], column=15).value, f"=SUMPRODUCT($I$2:$I${last},O2:O{last})")
+        self.assertEqual(sheet.cell(row=cells["加工費"], column=13).value, 100)
+        self.assertEqual(sheet.cell(row=cells["加工費"], column=14).value, f"=M{cells['加工費']}")
+        self.assertIsNone(sheet.cell(row=cells["償却費"], column=16).value)  # 登録の無い費目は両方とも空
+        self.assertEqual(sheet.cell(row=cells["製造原価"], column=13).value,
+                         f"=M{cells['材料費合計']}+M{cells['間接費']}+M{cells['直接費']}")
+        self.assertEqual(sheet.cell(row=cells["差"], column=14).value, f"=N{cells['製造原価']}-M{cells['製造原価']}")
+        self.assertIsNone(sheet.cell(row=cells["差"], column=13).value)
+        self.assertNotIn("製造原価（現行）", cells)
         rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in sheet.conditional_formatting._cf_rules.items()}
         self.assertEqual(rules[f"N2:N{last}"], ["N2<>M2"])
         self.assertEqual(rules[f"P2:P{last}"], ["P2<>O2"])

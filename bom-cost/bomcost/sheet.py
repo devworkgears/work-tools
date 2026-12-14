@@ -230,8 +230,9 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     # 材料費小計は 積上げ ＋ 品番自身の費目（積上げは製品自身にかかる分を含まないため）。積上げ（現行）が 0 の製品だけ、
     # ERP の材料費 ＋ 積上げ（足した部品の分だけ差になる）。ERP の材料費は見比べるための行で、ERP とのずれは品目（製品）で見る
     own_labels = [label for name, label in COST_TEXTS if name in SELF_HEADS]
-    labels = ["積上げ", ERP, *own_labels, "材料費小計",
-              "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "年間台数", "年間の影響"]
+    # pair の時は、現行の列にも同じ式で出し、差は 変更後 − 現行（どのセルを打ち替えても差に効く。製造原価（現行）の行は要らない）
+    labels = ["積上げ", ERP, *own_labels, "材料費小計", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
+              *([] if pair else ["製造原価（現行）"]), "差", "年間台数", "年間の影響"]
     at_row = {name: foot + i + top for i, name in enumerate(labels)}  # Excel の行番号
     grid_rows = list(rows)
     total = key + (0 if pair else 1)  # 列の数
@@ -242,33 +243,43 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     lines["諸経費"][left], lines["諸経費"][left + 1] = "率", rates.adjustment
     lines["間接費"][left], lines["間接費"][left + 1] = "率", rates.indirect
     formats = {(foot + labels.index(n), left + 1): PERCENT for n in ("諸経費", "間接費")}
+    def costs(c: str, price: str, given: dict[str, Any], on_erp: bool) -> tuple[dict[str, Any], dict[str, str]]:
+        """1つの列（c）の積上げから製造原価まで。price は単価の列、given は原価の表から来る行の値か式。"""
+        cell = {name: f"{c}{at_row[name]}" for name in labels}
+        return {
+            "積上げ": Formula(f"=SUMPRODUCT(${price}${top}:${price}${bottom},{c}{top}:{c}{bottom})"),
+            **given,
+            "材料費小計": Formula(f"={cell[ERP]}+{cell['積上げ']}" if on_erp else
+                             "=" + "+".join(cell[x] for x in ("積上げ", *own_labels))),
+            "諸経費": Formula(f"=({cell['材料費小計']}+{cell['加工費']}+{cell['償却費']})*${price_col}${at_row['諸経費']}"),
+            "材料費合計": Formula(f"={cell['材料費小計']}+{cell['加工費']}+{cell['償却費']}+{cell['諸経費']}"),
+            "間接費": Formula(f"={cell['材料費合計']}*${price_col}${at_row['間接費']}"),
+            "製造原価": Formula(f"={cell['材料費合計']}+{cell['間接費']}+{cell['直接費']}"),
+        }, cell
+
     for i, p in enumerate(products):
         c = _column(at_col[i] + 1)
         own = registered_own(ws.bom, p)
         annual = annual_of(ws, p)
-        cell = {name: f"{c}{at_row[name]}" for name in labels}
         amounts = {name: _amount(ws, p, name, checks) for name in SELF_HEADS}
         erp = ws.bom.cost_value(p, CostHead.MATERIAL)
         on_erp = built_now[i] == 0 and erp is not None  # 積上げ（現行）が 0 の製品は ERP を土台にする
-        material = erp if on_erp else built_now[i] + sum(amounts[n] or 0 for n in SELF_HEADS)
-        now = breakdown(material, own, rates=rates).value(Head.MANUFACTURING)
-        values = {
-            "積上げ": Formula(f"=SUMPRODUCT(${price_col}${top}:${price_col}${bottom},{c}{top}:{c}{bottom})"),
-            ERP: erp,
-            **{label: amounts[name] for name, label in COST_TEXTS if name in SELF_HEADS},
-            "材料費小計": Formula(f"={cell[ERP]}+{cell['積上げ']}" if on_erp else
-                             "=" + "+".join(cell[x] for x in ("積上げ", *own_labels))),
-            "加工費": own.processing, "償却費": own.amortization,
-            "諸経費": Formula(f"=({cell['材料費小計']}+{cell['加工費']}+{cell['償却費']})*${price_col}${at_row['諸経費']}"),
-            "材料費合計": Formula(f"={cell['材料費小計']}+{cell['加工費']}+{cell['償却費']}+{cell['諸経費']}"),
-            "間接費": Formula(f"={cell['材料費合計']}*${price_col}${at_row['間接費']}"),
-            "直接費": own.direct,
-            "製造原価": Formula(f"={cell['材料費合計']}+{cell['間接費']}+{cell['直接費']}"),
-            "製造原価（現行）": now,
-            "差": Formula(f'=IF({cell["製造原価（現行）"]}="","",{cell["製造原価"]}-{cell["製造原価（現行）"]})'),
-            "年間台数": annual,
-            "年間の影響": Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})'),
-        }
+        given = {ERP: erp, **{label: amounts[name] for name, label in COST_TEXTS if name in SELF_HEADS},
+                 "加工費": own.processing, "償却費": own.amortization, "直接費": own.direct}
+        if pair:
+            # 現行の列に原価の表の値と式、変更後の列は現行の列のセルを見る（変更後だけ打てば、その製品だけ変わる）
+            now_values, now_cell = costs(_column(at_col[i]), now_col, given, on_erp)
+            values, cell = costs(c, price_col, {k: None if v is None else Formula(f"={now_cell[k]}") for k, v in given.items()}, on_erp)
+            values["差"] = Formula(f"={cell['製造原価']}-{now_cell['製造原価']}")
+            for name, value in now_values.items():
+                lines[name][at_col[i] - 1] = value
+        else:
+            material = erp if on_erp else built_now[i] + sum(amounts[n] or 0 for n in SELF_HEADS)
+            values, cell = costs(c, price_col, given, on_erp)
+            values["製造原価（現行）"] = breakdown(material, own, rates=rates).value(Head.MANUFACTURING)
+            values["差"] = Formula(f'=IF({cell["製造原価（現行）"]}="","",{cell["製造原価"]}-{cell["製造原価（現行）"]})')
+        values["年間台数"] = annual
+        values["年間の影響"] = Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})')
         for name, line in lines.items():
             line[at_col[i]] = values[name]
         for name, why in (("償却費", "償却費が未登録（0 として計算）"), ("直接費", "直接費が未登録（0 として計算）"),
@@ -293,7 +304,8 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     if levels:
         widths = [5, *widths[:8], 9, *widths[8:]]
     indent = {at + top: lv - 1 for at, lv in enumerate(deep.levels) if lv > 1}  # Excel の行 → 字下げ（畳む段）
-    paint = _painter(total, bottom, refs, splits, left, at_col, {at_row[n]: n for n in labels}, code + 2, widths, indent, code + 1)
+    foot_cols = [*at_col, *([c - 1 for c in at_col] if pair else [])]  # 下の行に値を置く列
+    paint = _painter(total, bottom, refs, splits, left, foot_cols, {at_row[n]: n for n in labels}, code + 2, widths, indent, code + 1)
     style = SheetStyle(marks, f"{_column(first + 1)}2", formats, rules=rules, fold=fold, paint=paint, row_fold=indent)
     title = GRID_DEEP if levels else GRID_PAIR if pair else GRID if balloon else GRID_FLAT
     return (title, names, rows, style), grid_rows
