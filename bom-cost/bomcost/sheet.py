@@ -9,7 +9,7 @@
                  下の材料費小計は、単価 × 数量の縦の合計（積上げ）＋ 品番自身の費目 ＋ ずれ（現行で ERP の材料費に合わせる値）。
                  そこから製造原価・現行との差（と %）・年間の影響までを式で出す。
                  数量を打ち替えると、隠したシート（現行）と比べて色が付く
-    品目（製品） 製品の費目を原価の表（ERP）の値のまま（式は無い。自身・自身以外が材料費や積上げと合わない所に色）
+    品目（製品） 製品の費目を原価の表（ERP）の値のまま（式は無い）
     構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は灰色。下の行も両方を式で出し、差は引き算）
     構成と原価（2列・風船なし） 2列の形から風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形
     構成（全階層） 組立品の中の段まで開いた、眺める一覧（式・畳み無し。フィルタ付き。製品の列は1台あたりの数量）
@@ -61,7 +61,6 @@ TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い�
 RESULTS = ("差", "差（%）", "年間の影響")  # 太字にする行
 ADJUST = "ずれ"  # ERP の材料費 −（積上げ（現行）＋ 品番自身の費目）。現行の材料費小計を ERP の値に合わせる、決まった額
 OTHERS, OWN = "材料費（自身以外）", "材料費（自身）"  # 材料費のうち子から来る分と、品番自身の分（原価の表の見出しと同じ語）
-CENT = Decimal("0.005")  # 合う・合わないを見る時の許し
 WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
 
 
@@ -353,34 +352,14 @@ PRODUCT_HEAD = ["品番", "名称", "年間台数", "最終見積日", *OWN_LABE
 
 def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], checks: list[list[Any]]) -> list[Sheet]:
     """品目を製品と部品の2枚に分ける。parts は構成に出てくる品番の行（品番・名称・仕様・…）。値は原価の表のまま（未登録は空）。
-    製品は ERP の材料費と、材料費（自身）・材料費（自身以外）・構成の積上げ（現行）を見比べ、合わない所に色を付けて確認に出す。"""
-    prices = Prices(ws.bom)
-    made: list[list[Any]] = []
+    数字として読めない値だけ確認に出す。"""
+    made = [[p, ws.bom.items[p].name, annual_of(ws, p), ws.attribute(p, "quoted") or None,
+             *(_amount(ws, p, n, []) for n in SELF_HEADS), *(_amount(ws, p, n, checks) for n in ("own_material", "others_material")),
+             ws.bom.cost_value(p, CostHead.MATERIAL),
+             *(ws.bom.cost_value(p, h) for h in (CostHead.PROCESSING, CostHead.AMORTIZATION, CostHead.ADJUSTMENT)),
+             _amount(ws, p, "material_total", checks),
+             *(ws.bom.cost_value(p, h) for h in (CostHead.INDIRECT, CostHead.DIRECT, CostHead.MANUFACTURING))] for p in products]
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
-    col = {name: i for i, name in enumerate(PRODUCT_HEAD)}
-    for at, p in enumerate(products):
-        erp = ws.bom.cost_value(p, CostHead.MATERIAL)
-        others, self_part = (_amount(ws, p, n, checks) for n in ("others_material", "own_material"))
-        built = sum(((prices.of(line.child).value or 0) * line.quantity for line in ws.bom.children(p)), Decimal(0))
-        made.append([p, ws.bom.items[p].name, annual_of(ws, p), ws.attribute(p, "quoted") or None,
-                     *(_amount(ws, p, n, []) for n in SELF_HEADS), self_part, others, erp,
-                     *(ws.bom.cost_value(p, h) for h in (CostHead.PROCESSING, CostHead.AMORTIZATION, CostHead.ADJUSTMENT)),
-                     _amount(ws, p, "material_total", checks),
-                     *(ws.bom.cost_value(p, h) for h in (CostHead.INDIRECT, CostHead.DIRECT, CostHead.MANUFACTURING))])
-
-        def mark(name: str, kind: str, why: str, fill: str = BAD_FILL) -> None:
-            marks[(at, col[name])] = (fill, why)
-            checks.append([kind, p, why])
-
-        if erp is None:
-            mark("材料費", "製品の材料費が未登録", "原価の表に製品の材料費が無い（部品から積み上げた値。ERP と見比べられない）")
-        # レベル1の確かめ: 自身以外は、構成の積上げ（現行）と合うはず。合わない製品は確認してから使う
-        if others == 0 and built > 0:
-            mark(OTHERS, "購入品の見立て", "購入品の見立て（子があるのに自身以外が 0）")
-        elif others is not None and abs(others - built) > CENT:
-            mark(OTHERS, "自身以外が積上げと合わない", f"自身以外 {others:,.2f} が構成の積上げ（現行）{built:,.2f} と合わない")
-        if self_part is not None and others is not None and erp is not None and abs(self_part + others - erp) > CENT:
-            mark(OWN, "自身＋自身以外が材料費と合わない", f"自身＋自身以外 {self_part + others:,.2f} が材料費 {erp:,.2f} と合わない")
     bought = [[code, name, spec or None, ws.attribute(code, "stuff") or None, annual_of(ws, code), ws.attribute(code, "quoted") or None,
                ws.bom.cost_value(code, CostHead.MATERIAL) if code in ws.bom.items else None]
               for code, name, spec, *_ in parts]

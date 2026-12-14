@@ -143,8 +143,6 @@ class Build(unittest.TestCase):
         self.assertEqual(foot["製造原価（現行）"][11], now)
         p = at["製造原価（現行）"]
         self.assertEqual(foot["差（%）"][11], f'=IF(OR(L{p}="",L{p}=0),"",L{at["差"]}/L{p})')
-        self.assertNotIn("製品の材料費が未登録", {k for k, p, _ in checks if p == "P1"})
-        self.assertIn(("製品の材料費が未登録", "P2"), {(k, p) for k, p, _ in checks})
 
     def test_a_product_without_built_sum_gets_the_whole_erp_value_as_the_adjustment(self) -> None:
         v = bom(K="0", S="0", B="0")
@@ -154,45 +152,24 @@ class Build(unittest.TestCase):
         foot, at, _ = self.foot_of(["P1"])
         self.assertEqual(foot["ずれ"][11], D(500))
 
-    def test_the_product_items_compare_the_erp_value_and_check_level_one(self) -> None:
-        built = self.built_of("P1")
+    def test_the_product_items_show_the_values_without_comparing_them(self) -> None:
+        # 品目（製品）は原価の表の値のままで、値どうしを見比べない（色も確認の行も無い）。数字として読めない値だけ確認に出す
         v = bom()
-        v.add_cost(CostRow("P1", {CostHead.MATERIAL: built + 40, CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
-                                  CostHead.DIRECT: D(200)}))
-        v.add_cost(CostRow("P2", {CostHead.MATERIAL: D(300)}))  # 原価の表の項目は、原価の行がある品番だけに付く
-        # P1: 自身(40)＋自身以外は材料費と合い、自身以外は積上げと合い、自身は取り込む3つ（35）より 5 多い＝ERP との差 5。
-        # P2: 子があるのに自身以外が 0（購入品の見立て）
-        self.store.replace_bom(v, ALL, {"P1": {"own_material": "40", "others_material": str(built),
-                                               "own_other": "10", "own_finish": "20", "own_packing": "5"},
-                                        "P2": {"others_material": "0"}})
+        v.add_cost(CostRow("P2", {CostHead.MATERIAL: D(300)}))
+        self.store.replace_bom(v, ALL, {"P2": {"own_material": "40", "others_material": "0", "own_other": "abc"}})
         got = build(self.store, ["P1", "P2"])
         name, head, made, style = next(s for s in got if s[0] == "品目（製品）")
         tail = head.index("材料費（自身）")
-        self.assertEqual(head[tail:tail + 2], ["材料費（自身）", "材料費（自身以外）"])
-        self.assertEqual(made[0][tail:tail + 2], [D(40), built])
-        self.assertEqual(made[1][tail + 1], D(0))
-        self.assertIn((1, tail + 1), style.marks)  # 購入品の見立ては自身以外に色
+        self.assertEqual(made[1][tail:tail + 3], [D(40), D(0), D(300)])
+        self.assertEqual(style.marks, {})
         kinds = {(r[0], r[1]) for r in next(s for s in got if s[0] == "確認")[2]}
-        self.assertIn(("購入品の見立て", "P2"), kinds)
-        self.assertNotIn(("自身以外が積上げと合わない", "P1"), kinds)
-        self.assertNotIn(("自身＋自身以外が材料費と合わない", "P1"), kinds)
-        # 構成と原価の下の行には、ERP とのずれの行を出さない
-        foot, _, _ = self.foot_of(["P1"])
-        self.assertFalse(set(foot) & {"材料費（自身）", "材料費（自身以外）", "積上げ（現行）", "そのほかの自身"})
-        # 自身以外が積上げと、自身＋自身以外が材料費と合わなければ確認に出す。数字として読めない値も出す
-        self.store.replace_bom(v, ALL, {"P1": {"own_material": "30", "others_material": str(built + 1), "own_other": "abc"}})
-        foot, _, checks = self.foot_of(["P1"])
-        kinds = {(k, p) for k, p, _ in checks}
-        self.assertIn(("自身以外が積上げと合わない", "P1"), kinds)
-        self.assertIn(("自身＋自身以外が材料費と合わない", "P1"), kinds)
-        self.assertIn(("数字として読めない", "P1"), kinds)
+        self.assertEqual({k for k, p in kinds if p == "P2"} & {"購入品の見立て", "自身以外が積上げと合わない",
+                                                           "自身＋自身以外が材料費と合わない", "製品の材料費が未登録"}, set())
+        self.assertIn(("数字として読めない", "P2"), kinds)
+        # 構成と原価の下の行には、材料費の内訳を出さない
+        foot, _, _ = self.foot_of(["P2"])
+        self.assertFalse(set(foot) & {"材料費（自身）", "材料費（自身以外）", "積上げ（現行）"})
         self.assertIsNone(foot["その他"][11])
-
-    def test_without_the_new_heads_nothing_is_checked(self) -> None:
-        foot, at, checks = self.foot_of(["P1"])
-        self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [None, None, None])
-        self.assertFalse({k for k, *_ in checks} & {"購入品の見立て", "自身以外が積上げと合わない",
-                                                    "自身＋自身以外が材料費と合わない"})
 
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
