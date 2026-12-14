@@ -114,7 +114,8 @@ async function targetsScreen(main, cur) {
 }
 
 // add は選んだ品番を受け取る。false を返すと窓を閉じない。action は決めるボタンの字
-function productSearchDialog(add, action = "追加") {
+// extra は［全選択］の右に置く物（品番から Excel の印など。無ければ null）
+function productSearchDialog(add, action = "追加", extra = null) {
   const code = el("input", { class: "in" });
   const name = el("input", { class: "in" });
   const model = el("input", { class: "in" });
@@ -149,6 +150,7 @@ function productSearchDialog(add, action = "追加") {
       el("button", { class: "btn", style: "align-self:flex-end", onclick: search }, "検索")),
     el("div", { class: "row", style: "margin:8px 0" },
       el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = true; }) }, "全選択"),
+      extra,
       el("span", { class: "sp" }),
       el("button", {
         class: "btn pri", onclick: () => {

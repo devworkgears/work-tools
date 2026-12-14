@@ -92,8 +92,9 @@ def _column(n: int) -> str:
     return name
 
 
-def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[Sheet]:
-    """品番の一覧から、出すシートの並び。部品表に無い品番と、構成の無い品番は確認のシートに回す。"""
+def build(store: StudyStore, codes: Sequence[str], source: str = "", all_parts: bool = False) -> list[Sheet]:
+    """品番の一覧から、出すシートの並び。部品表に無い品番と、構成の無い品番は確認のシートに回す。
+    品目（部品）は製品の直下の部品だけ。all_parts が真なら、組立品の中の部品まで出す。"""
     bom = store.load_bom()
     checks: list[list[Any]] = []
     products: list[str] = []
@@ -118,6 +119,7 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
     now_sheet: list[Sheet] = []
     conditions = [["出力", None, "出力日時", datetime.now().replace(microsecond=0).isoformat(sep=" "), None],
                   ["出力", None, "品番の一覧", source or None, None],
+                  ["出力", None, "品目（部品）", "組立品の中まで" if all_parts else "製品の直下だけ", None],
                   *imported_rows(store.imported_at()),
                   ["率", None, "諸経費", rates.adjustment, None], ["率", None, "間接費", rates.indirect, None]]
     if products:
@@ -125,6 +127,9 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
         sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], _grid(ws, products, rates, [], pair=True, balloon=False)[0]]
         now_sheet = [(NOW_SHEET, grid[1], [[None if isinstance(v, Formula) else v for v in r] for r in grid_rows], SheetStyle(hidden=True))]
         items = next(rows for name, _, rows in whole_structure(ws, PLAN) if name == "品目")
+        if not all_parts:
+            direct = {line.child for p in products for line in bom.children(p)}
+            items = [row for row in items if row[0] in direct]
         sheets += _item_sheets(ws, products, items, checks)
     for p in products:
         annual = annual_of(ws, p)

@@ -364,6 +364,17 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
         self.assertEqual(self.api.handle("GET", "/api/v2/studies", "", b"").json()["studies"], [])  # 検討は作らない
 
+    def test_the_part_items_are_level_one_unless_asked_for_the_inside(self) -> None:
+        # 見本: P1・P2 の直下は U・K・S。U の中に K・V、V の中に B
+        def parts(body: dict) -> tuple[list[str], str]:
+            book = load_openpyxl().load_workbook(io.BytesIO(self.post(body).body))
+            conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
+            return sorted(r[0] for r in book["品目（部品）"].iter_rows(min_row=2, values_only=True)), conditions[("出力", "品目（部品）")]
+
+        self.assertEqual(parts({"products": ["P1", "P2"]}), (["K", "S", "U"], "製品の直下だけ"))
+        self.assertEqual(parts({"products": ["P1", "P2"], "all_parts": True}), (["B", "K", "S", "U", "V"], "組立品の中まで"))
+        self.assertEqual(parts({"products": ["P1"], "all_parts": "yes"})[0], ["K", "S", "U"])  # 真偽でない値は印なしと同じ
+
     def test_nothing_chosen_is_refused(self) -> None:
         for body in ({}, {"products": []}, {"products": [" "]}, {"products": "P1"}):
             r = self.post(body)

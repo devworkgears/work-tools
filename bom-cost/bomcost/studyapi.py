@@ -924,7 +924,8 @@ class StudyApi:
         codes = [p for p in products if isinstance(p, str) and p.strip()] if isinstance(products, list) else []
         if not codes:
             raise ValueError("品番を選んでください")
-        return self._xlsx(f"構成原価_{datetime.now():%Y%m%d-%H%M%S}", build(self.store, codes, "品番検索"))
+        return self._xlsx(f"構成原価_{datetime.now():%Y%m%d-%H%M%S}",
+                          build(self.store, codes, "品番検索", all_parts=body.get("all_parts") is True))
 
     def export_rollup_check(self, params: dict[str, str]) -> "Response":
         """積上げの確かめ: 製品ごとに、直下から積み上げた原価と、製品として登録された原価を並べる（データが足りているかを見る試し）。"""

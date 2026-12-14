@@ -9,6 +9,8 @@ const SHOW_LISTS = false;
 const SHOW_SHEET = true;
 
 function sheetButton() {
+  // 品目（部品）は製品の直下の部品だけ。印を付けた時だけ、組立品の中の部品まで出す（組立品が多いと一覧が膨らむため）
+  const deep = el("input", { type: "checkbox" });
   const pick = (codes) => {
     if (!codes.length) {
       alert("品番に印を付けてください");
@@ -17,9 +19,13 @@ function sheetButton() {
     const t = new Date();
     const two = (n) => String(n).padStart(2, "0");
     const name = `構成原価_${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}.xlsx`;
-    work("Excel を作っています", () => download("/api/v2/export/sheet", {}, name, { products: codes })).catch(fail);
+    work("Excel を作っています", () => download("/api/v2/export/sheet", {}, name, { products: codes, all_parts: deep.checked })).catch(fail);
   };
-  return el("button", { class: "btn", onclick: () => productSearchDialog(pick, "Excel を出す") }, "品番から Excel");
+  const open = () => {
+    deep.checked = false;
+    productSearchDialog(pick, "Excel を出す", el("label", { style: "align-self:center" }, deep, "組立品の中の部品も品目に出す"));
+  };
+  return el("button", { class: "btn", onclick: open }, "品番から Excel");
 }
 
 async function hubScreen(main, cur) {
