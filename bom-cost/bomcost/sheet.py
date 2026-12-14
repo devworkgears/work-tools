@@ -40,8 +40,8 @@ from .studyapi import (BAD_FILL, GRID_LEFT, OWN_FILL, Formula, GridRow, Sheet, S
 PLAN = "A"
 PERCENT = "0.0%"
 # 構成と原価のシートで、左の列（風船〜状態）の後ろに足す列
-PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差", "最終見積日"]
-OLD_QUOTE_DAYS = 365  # 最終見積日がこれより前なら色を付ける
+PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
+OLD_QUOTE_DAYS = 365  # 品目の最終見積日がこれより前なら色を付ける
 OLD_FILL = "FCE4D6"  # 古い見積の色
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
 GRID, GRID_PAIR = "構成と原価", "構成と原価（2列）"  # 数量の打ち替えを、隠したシートと比べて見せる形と、現行の列と並べて見せる形
@@ -59,7 +59,7 @@ RESULTS = ("差", "年間の影響")  # 太字にする行
 ERP = "材料費（ERP）"  # 製品の材料費（原価の表の値）。見比べる元（積上げ（現行）が 0 の製品だけ材料費小計の土台）
 OTHERS, OWN = "材料費（自身以外）", "材料費（自身）"  # 材料費のうち子から来る分と、品番自身の分（原価の表の見出しと同じ語）
 CENT = Decimal("0.005")  # 合う・合わないを見る時の許し
-WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11, 11]  # 風船〜最終見積日の列の幅
+WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
 
 
 def read_codes(path: Path) -> list[str]:
@@ -152,9 +152,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     levels が真なら、組立品の下の段を差し込んで行のグループで畳む（左に段の列、状態の右に親あたり数量の列。
     製品の数量は1段目だけ）。組立品の単価は、登録の単価に、すぐ下の段の 単価 × 親あたり数量 の合計の打ち替えた分だけを足す式
     （部品の内訳は入れ方がそろっていないので、内訳には頼らず差だけを上へ伝える）。
-    単価の隣の最終見積日は、OLD_QUOTE_DAYS 日より前なら色を付ける（単価が目安でしかない印）。
     """
-    today = date.today()
     head, grid = _rewrite_grid(ws, PLAN, products)
     if not balloon:
         head, grid = _without_balloon(head, grid)
@@ -192,12 +190,9 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
                    f"*{per}{start + top}:{per}{end + top})")
             value = Formula(f"={new}" if now_value is None else f"={now_col}{r}+{new}-{built}")
         diff = Formula(f'=IF(OR({now_col}{r}="",{price_col}{r}="",{now_col}{r}={price_col}{r}),"",{price_col}{r}-{now_col}{r})')
-        quoted = ws.attribute(part, "quoted") or None if part in ws.bom.items else None
         quantities = g.values[grid_left:]
         cells = [q for q in quantities for _ in range(width)] + ([] if pair else [r])
-        rows.append([*g.values[:code + 1], *g.values[code:grid_left], now_value, value, diff, quoted, *cells])
-        if _is_old(quoted, today):
-            marks[(at, left + 3)] = (OLD_FILL, f"見積から{OLD_QUOTE_DAYS}日より前")
+        rows.append([*g.values[:code + 1], *g.values[code:grid_left], now_value, value, diff, *cells])
         for i, q in enumerate(quantities):
             if now_value is not None and q:
                 built_now[i] += now_value * Decimal(str(q))
@@ -360,7 +355,12 @@ def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]], rat
         if gap is not None and abs(gap) > CENT:
             mark(ERP_GAP, "ERP との差がある", f"材料費小計（現行）が ERP の材料費と {gap:,.2f} 違う", OLD_FILL)
     bought = [[code, name, spec or None, *extra(code), material, now] for code, name, spec, material, now in parts]
-    return [("品目（製品）", PRODUCT_HEAD, made, SheetStyle(marks)), ("品目（部品）", ITEM_HEAD, bought)]
+    # 最終見積日が OLD_QUOTE_DAYS 日より前なら色（単価が目安でしかない印）
+    today, old = date.today(), (OLD_FILL, f"見積から{OLD_QUOTE_DAYS}日より前")
+    at_made, at_bought = PRODUCT_HEAD.index("最終見積日"), ITEM_HEAD.index("最終見積日")
+    marks.update({(i, at_made): old for i, row in enumerate(made) if _is_old(row[at_made], today)})
+    bought_marks = {(i, at_bought): old for i, row in enumerate(bought) if _is_old(row[at_bought], today)}
+    return [("品目（製品）", PRODUCT_HEAD, made, SheetStyle(marks)), ("品目（部品）", ITEM_HEAD, bought, SheetStyle(bought_marks))]
 
 
 def _with_stuff(ws: Workspace, head: list[str], grid: list[Any], code: int) -> tuple[list[str], list[Any]]:
