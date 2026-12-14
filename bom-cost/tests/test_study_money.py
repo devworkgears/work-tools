@@ -7,13 +7,13 @@ import unittest
 from decimal import Decimal
 
 import example_settings  # noqa: F401
-from test_study_level import ALL, bom
+from test_study_level import ALL, bom, raw_bom
 from bomcost.api import Api
 from bomcost.formula import Head
 from bomcost.importer import load_openpyxl
 from bomcost.model import CostHead, CostRow, Version
 from bomcost.store import Store
-from bomcost.study import StudyStore, calculate_heads
+from bomcost.study import Prices, StudyStore, calculate_heads
 
 D = Decimal
 
@@ -36,7 +36,7 @@ class Money(unittest.TestCase):
         return self.ok("POST", "/api/v2/structure/money", {"products": products})
 
     def test_prices_are_per_piece_and_sum_to_the_material_of_each_product(self) -> None:
-        # 単価は1個あたりの材料費（組立品は中から積む）。直下の数量 × 単価の縦の合計が、その製品の材料費小計になる
+        # 単価は1個あたりの材料費（組立品も原価の表の材料費）。直下の数量 × 単価の縦の合計が、その製品の材料費小計になる
         got = self.money(["P1", "P2"])
         prices = {c: D(p["value"]) for c, p in got["prices"].items()}
         self.assertEqual(prices, {"U": D(35), "K": D(10), "S": D(30)})
@@ -56,8 +56,17 @@ class Money(unittest.TestCase):
     def test_an_unknown_price_is_none_and_the_totals_are_incomplete(self) -> None:
         StudyStore(self.store.connection).replace_bom(bom(B=None), ALL)
         got = self.money(["P1"])
-        self.assertEqual((got["prices"]["K"]["full"], got["prices"]["U"]["full"]), (True, False))  # U は中の B が分からない
+        self.assertEqual((got["prices"]["K"]["full"], got["prices"]["U"]["full"]), (True, False))  # U は原価の表に材料費が無い
         self.assertTrue(got["totals"]["P1"]["incomplete"])
+
+    def test_a_part_with_children_but_no_registered_material_has_no_price(self) -> None:
+        # 原価の表で材料費が空の部品は、構成の表で子を持ち、中の材料費が全部分かっても足し上げず、単価が分からない
+        v = raw_bom()  # 組立品 U（K×2・V×1）・V（B×3）は材料費が空。K・B は登録あり
+        StudyStore(self.store.connection).replace_bom(v, ALL)
+        got = self.money(["P1"])["prices"]
+        self.assertEqual((got["U"]["value"], got["U"]["full"]), (None, False))
+        self.assertEqual(got["K"]["value"], "10")
+        self.assertEqual([Prices(v).of(code).value for code in ("U", "V")], [None, None])
 
     def test_heads_rewritten_in_the_own_screen_are_marked(self) -> None:
         self.assertFalse(self.money(["P1"])["totals"]["P1"]["own"])

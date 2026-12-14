@@ -122,7 +122,7 @@ async function rewriteScreen(main, cur, key = 8) {
     const p = row && !row.draft ? priceOf(row.part) : undefined;
     if (!p) return { text: "", cls: "r auto" };
     if (p.value === null) return { text: "—", cls: "r bad", title: "単価が分からない（単価待ち）" };
-    return { text: fmt(p.value), cls: "r auto" + (p.full ? "" : " bad"), title: p.full ? null : "中に単価の分からない部品がある" };
+    return { text: fmt(p.value), cls: "r auto", title: null };
   };
   // 品番を替えた行だけ、新しい単価 − 現行の単価（数量だけを変えた行と、足した行は空ける）
   const replacedFrom = (row) => [...new Set([...row.cells.values()].filter((s) => s.now !== s.part && s.now !== null).map((s) => s.now))];

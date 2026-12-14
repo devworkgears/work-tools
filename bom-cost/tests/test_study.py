@@ -10,7 +10,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 import example_settings
-from test_study_level import lose_temps
+from test_study_level import lose_temps, with_sums
 from bomcost import settings
 from bomcost.api import Api
 from bomcost.importer import load_openpyxl
@@ -60,7 +60,7 @@ def bom(k121_cost: str = "120", lines: list[BomLine] | None = None) -> Version:
         v.add_cost(CostRow(code, {CostHead.MATERIAL: material}))
     v.add_volume(Volume("P1", 1000))
     v.add_volume(Volume("P2", 500))
-    return v
+    return with_sums(v)
 
 
 class StudyCase(unittest.TestCase):
@@ -91,8 +91,8 @@ class StudyCase(unittest.TestCase):
         self.store.back_places(self.number, "A", [{"product": product, "balloon": balloon, "now": now, "part": part}])
 
     def take(self, lines: list[BomLine]) -> None:
-        """部品表を取り直す。"""
-        self.store.replace_bom(bom(lines=lines), ["bom_line"])
+        """部品表を取り直す（製品・組立品の材料費も、取り直した構成の足し上げで登録し直す）。"""
+        self.store.replace_bom(bom(lines=lines), ["bom_line", "cost"])
 
     def placed(self, product: str) -> list[tuple]:
         """（風船番号, 現行の品番, 変えた後の品番, 数量）。"""
@@ -384,12 +384,16 @@ class Checks(StudyCase):
         now, after, incomplete = self.material("P1")
         self.assertEqual((now, after, incomplete), (Decimal(260), Decimal(60), True))  # S50 は現行のまま・K120 は引く
 
-    def test_an_assembly_with_an_unpriced_part_inside_is_unpriced(self) -> None:
-        # 中の一部の単価が分からない組立品は、分かる分だけの値で置き換えない
-        v = bom(lines=[BomLine("P1", "1", "S50", 1), BomLine("U10", "1", "B1", 1), BomLine("U10", "2", "Q9", 1)])
-        self.store.replace_bom(v, ["bom_line"])
-        self.swap("P1", "1", "S50", "U10")
-        self.assertEqual(self.material("P1"), (Decimal(30), Decimal(30), True))
+    def test_the_price_of_an_assembly_is_only_its_registered_material(self) -> None:
+        # 組立品の単価は原価の表の材料費だけ。未登録なら、中の部品の材料費が分かっても足し上げず、分からない（置き換えは現行のまま）
+        for registered, expected in ((None, (Decimal(30), Decimal(30), True)), ("50", (Decimal(30), Decimal(50), False))):
+            with self.subTest(registered=registered):
+                v = bom(lines=[BomLine("P1", "1", "S50", 1), BomLine("U10", "1", "B1", 1), BomLine("U10", "2", "Q9", 1)])
+                v.add_cost(CostRow("U10", {CostHead.MATERIAL: registered}))  # 登録した組立品は、中に未登録の Q9 があっても登録値
+                self.store.replace_bom(v, ["bom_line", "cost"])
+                self.swap("P1", "1", "S50", "U10")
+                self.assertEqual(self.material("P1"), expected)
+                self.back("P1", "1", "S50", "U10")
 
     def test_a_loop_in_the_bom_marks_the_product_and_does_not_stop(self) -> None:
         self.take([BomLine("P1", "1", "U10", 1), BomLine("U10", "1", "Q9", 1), BomLine("Q9", "1", "U10", 1), BomLine("P3", "5", "K120", 1)])
@@ -883,8 +887,11 @@ class StudyApiFlow(unittest.TestCase):
         self.assertGreaterEqual(len(balloons(P1, "BT0008-001")), 3)
         # 6) ASSY の下にさらに ASSY・品番
         self.assertIn(("HG0040-001", "1"), balloons(P1, "PN0041-001"))
-        # 製品の材料費は登録せず部品から積み上げる（登録値と積み上げが食い違わない）
-        self.assertTrue(all(v.cost_value(p, CostHead.MATERIAL) is None for p in v.volumes))
+        # 製品・組立品の材料費も登録し、その値は直下の部品の材料費×数量の合計と食い違わない
+        for code in [c for c in v.items if v.children(c)]:
+            with self.subTest(code=code):
+                below = sum(l.quantity * v.cost_value(l.child, CostHead.MATERIAL) for l in v.children(code))
+                self.assertEqual(v.cost_value(code, CostHead.MATERIAL), below)
 
     def test_api_made_outside_the_db_thread_works(self) -> None:
         # 立てる時と同じ形: DB は作業のスレッドで開き、Api は別のスレッドで作る

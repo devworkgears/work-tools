@@ -10,6 +10,7 @@ from bomcost import settings
 from bomcost.api import Api
 from bomcost.model import BomLine, CostHead, CostRow, Item, Version, Volume
 from bomcost.store import Store
+from test_study_level import with_sums
 from bomcost.study import NEGATIVE, SHORT, StudyStore, calculate, check_changes, variation_bases, variation_shortfalls
 
 ALL = ("item", "bom_line", "cost", "volume")
@@ -32,7 +33,7 @@ def bom() -> Version:
         v.add_cost(CostRow(code, {CostHead.MATERIAL: value}))
     for code, annual in {"P1": "1000", "P1V": "300", "P1W": "200"}.items():
         v.add_volume(Volume(code, D(annual)))
-    return v
+    return with_sums(v)
 
 
 class VariationCase(unittest.TestCase):

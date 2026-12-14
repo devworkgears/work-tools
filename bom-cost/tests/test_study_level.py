@@ -4,11 +4,13 @@ import io
 import json
 import sqlite3
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 
 import example_settings  # noqa: F401
 from bomcost.api import Api
 from bomcost.importer import load_openpyxl
+from bomcost.rollup import CostCalculator
 from bomcost.model import BomLine, CostHead, CostRow, Item, Version
 from bomcost.store import Store
 from bomcost.studyapi import StudyApi, change_effects
@@ -20,7 +22,13 @@ D = Decimal
 
 
 def bom(**material: str | None) -> Version:
-    """P1・P2 は組立品 U（K×2・V×1）と、直下の K×1・S×1。V は組立品（B×3）。P3 は U だけ。材料費 K 10・S 30・B 5・N 7。"""
+    """raw_bom に、製品・組立品の材料費（中の足し上げ: V 15・U 35・P1 75・P2 140・P3 35）を登録した物。"""
+    return with_sums(raw_bom(**material))
+
+
+def raw_bom(**material: str | None) -> Version:
+    """P1・P2 は組立品 U（K×2・V×1）と、直下の K×1・S×1。V は組立品（B×3）。P3 は U だけ。材料費 K 10・S 30・B 5・N 7。
+    製品・組立品の材料費は、material で渡した物だけを登録する。"""
     v = Version("t")
     for code in ("P1", "P2", "P3", "U", "V", "K", "S", "B", "N"):
         v.add_item(Item(code, f"{code} の名称"))
@@ -33,6 +41,28 @@ def bom(**material: str | None) -> Version:
     ])
     for code, value in {"K": "10", "S": "30", "B": "5", "N": "7", **material}.items():
         v.add_cost(CostRow(code, {CostHead.MATERIAL: value}))
+    return v
+
+
+def with_sums(v: Version) -> Version:
+    """子を持つ品目で材料費が空の物に、子の材料費の足し上げを登録して返す（単価は登録した材料費だけを使うので、製品・組立品にも値を持たせる）。
+
+    中に材料費の空の部品があるか、構成が循環している品目は空のまま。
+    """
+    calc = CostCalculator(v, CostHead.MATERIAL)
+    sums: dict[str, Decimal] = {}
+    for code in v.items:
+        if v.cost_value(code, CostHead.MATERIAL) is not None or not v.children(code):
+            continue
+        try:
+            result = calc.calculate(code)
+        except ValueError:
+            continue
+        if result.total is not None and all(v.children(m) for m in result.missing):
+            sums[code] = result.total
+    for code, total in sums.items():
+        row = v.cost_row(code)
+        v.add_cost(CostRow(code, {CostHead.MATERIAL: total}) if row is None else replace(row, values={**row.values, CostHead.MATERIAL: total}))
     return v
 
 
@@ -225,8 +255,10 @@ class Derived(LevelCase):
     def test_a_quantity_change_in_the_base_keeps_the_typed_quantity(self) -> None:
         self.temp()
         self.store.save_temp_lines(self.number, "T1", [{"balloon": "11", "part": "K", "quantity": "1"}, {"balloon": "12", "part": "V", "quantity": "1"}])
-        v = bom()
-        self.store.replace_bom(bom_of([BomLine("U", "11", "K", 9), BomLine("U", "12", "V", 1), *v.children("V", by_balloon=True)]), ["bom_line"])
+        v = raw_bom()
+        again = bom_of([BomLine("U", "11", "K", 9), BomLine("U", "12", "V", 1), *v.children("V", by_balloon=True)])
+        again.add_costs(v.cost_rows)  # 取り直した原価の表では、U の材料費も今の構成の値（9×10＋15＝105）
+        self.store.replace_bom(with_sums(again), ["bom_line", "cost"])
         self.assertEqual(self.ws().bom.cost_value("T1", CostHead.MATERIAL), D(25))  # K 1個＋V 15
 
     def test_version_keeps_the_inside(self) -> None:
@@ -462,7 +494,9 @@ class Effects(LevelCase):
 
     def test_own_heads_of_a_product_without_a_value_are_not_added(self) -> None:
         # 部品も材料費も無い製品は、結果の年間の影響に入らない。費目の書き換えの影響も足さない
-        self.store.replace_bom(bom_of([BomLine("P1", "1", "N", 1), BomLine("Z", "1", "P2", 1)]), ["item", "bom_line"])
+        again = bom_of([BomLine("P1", "1", "N", 1), BomLine("Z", "1", "P2", 1)])
+        again.add_cost(CostRow("N", {CostHead.MATERIAL: "7"}))
+        self.store.replace_bom(with_sums(again), ["item", "bom_line", "cost"])  # P1 は 7・P2 は原価の表にも無い
         self.store.save_owns(self.number, "A", [{"product": p, "head": "direct", "value": "5"} for p in ("P1", "P2")])
         (own,) = self.effects()
         self.assertEqual([(p["product"], p["unit"]) for p in own["products"]], [("P1", D(5)), ("P2", None)])

@@ -6,7 +6,7 @@ import unittest
 from decimal import Decimal
 
 import example_settings  # noqa: F401
-from test_study_level import ALL, bom
+from test_study_level import ALL, raw_bom
 from bomcost.api import Api
 from bomcost.formula import Head, breakdown, registered_own
 from bomcost.importer import load_openpyxl
@@ -19,7 +19,7 @@ D = Decimal
 
 
 def sample():
-    v = bom(U="50")  # 組立品 U は登録の単価（中から積めば 35）
+    v = raw_bom(U="50")  # 組立品 U は登録の単価（中から積めば 35）・製品は未登録
     v.add_item(Item("P4", "P4 の名称"))
     v.add_item(Item("Z", "単価の無い部品"))
     v.add_bom_lines([BomLine("P4", "1", "K", 1), BomLine("P4", "2", "Z", 1)])

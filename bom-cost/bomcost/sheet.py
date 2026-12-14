@@ -184,8 +184,8 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
                 built_now[i] += now_value * Decimal(str(q))
         for col, mark in g.marks.items():
             marks[(at, col if col < code else col + 1 if col < grid_left else at_col[col - grid_left])] = mark
-        if price is None or price.value is None or not price.full:
-            note = "単価が分からない（0 として足す）" if now_value is None else "中に単価の分からない部品がある"
+        if price is None or price.value is None:
+            note = "単価が分からない（0 として足す）"
             for col in (left, left + 1):
                 marks[(at, col)] = (BAD_FILL, note)
             users = [p for p, q in zip(products, g.values[grid_left:]) if q]
@@ -203,7 +203,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         rules += [(f"{a}{top}:{b}{bottom}", f"AND(${k}{top}<>\"\",{a}{top}<>INDEX('{now_sheet}'!{a}:{a},${k}{top}))", OWN_FILL),
                   (f"{a}{top}:{b}{bottom}", f'AND(${k}{top}="",{a}{top}<>"")', OWN_FILL)]
     for part, users in unknown.items():
-        checks.append(["単価が分からない" if prices.of(part).value is None else "単価の一部が分からない", part,
+        checks.append(["単価が分からない", part,
                        "使う製品: " + "・".join(dict.fromkeys(users))])
     # 下の行: 1行あけて、名称の列に費目の名前、単価の列に率、製品の列に値か式
     foot = len(rows) + 1  # 見出しを除いた行の位置（0 から）で、1行あけた次

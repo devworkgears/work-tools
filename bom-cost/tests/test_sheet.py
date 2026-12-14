@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import example_settings
-from test_study_level import ALL, bom
+from test_study_level import ALL, bom, raw_bom, with_sums
 from bomcost import settings
 from bomcost.api import Api
 from bomcost.formula import Head, breakdown, registered_own
@@ -59,10 +59,10 @@ class Build(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.addCleanup(self.conn.close)
         self.store = StudyStore(self.conn)
-        v = bom()
+        v = raw_bom()
         v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50), CostHead.DIRECT: D(200)}))
         v.add_volume(Volume("P1", D(1000)))
-        self.store.replace_bom(v, ALL)
+        self.store.replace_bom(with_sums(v), ALL)
 
     def sheets(self, codes: list[str]) -> dict:
         return {name: (head, rows) for name, head, rows, *_ in build(self.store, codes, "codes.txt")}
@@ -127,7 +127,7 @@ class Build(unittest.TestCase):
     def test_the_material_starts_at_the_erp_value_and_the_gap_is_an_adjustment_row(self) -> None:
         # 1列の形: 材料費小計 ＝ 積上げ ＋ 品番自身の費目 ＋ ずれ。ずれは 材料費小計（ERP）− 積上げ（現行）− 費目 の式
         # （費目を打ち直すとずれも計算し直され、打ち替えなければ材料費小計は ERP の値）
-        v = bom()
+        v = raw_bom(U="35")  # 組立品は登録の単価・製品 P2 は ERP の材料費が無い
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
                                   CostHead.DIRECT: D(200)}))
         self.store.replace_bom(v, ALL, {"P1": {"own_other": "10", "own_finish": "20", "own_packing": "5"}})
@@ -151,7 +151,7 @@ class Build(unittest.TestCase):
 
     def test_the_two_column_form_fixes_the_gap_when_the_current_structure_is_corrected(self) -> None:
         # 2列の形: 現行の列の材料費小計は ERP の値、ずれは そこ − 現行の積上げ − 費目 の式。変更後の列のずれは現行の列を見る
-        v = bom()
+        v = raw_bom(U="35")  # 組立品は登録の単価・製品 P2 は ERP の材料費が無い
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500)}))
         self.store.replace_bom(v, ALL, {"P1": {"own_other": "10"}})
         book = load_openpyxl().load_workbook(io.BytesIO(save_workbook(write_sheets(build(self.store, ["P1", "P2"])))))
@@ -190,7 +190,7 @@ class Build(unittest.TestCase):
 
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
         # 材料は構成と原価の仕様の右に。品目は製品と部品に分け、材料・最終見積日・年間台数を持つ
-        v = bom()
+        v = raw_bom()  # 組立品 U も原価の表に材料費が無い
         v.add_volume(Volume("P1", D(1000)))
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.ADJUSTMENT: D(30),
                                   CostHead.INDIRECT: D(40), CostHead.MANUFACTURING: D(900)}))

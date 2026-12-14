@@ -18,7 +18,6 @@ from . import settings
 from .formula import COMPARE_HEADS, Breakdown, Head, OwnValues, breakdown, registered_own
 from .model import BomLine, CostHead, CostRow, Item, Version, Volume
 from .normalize import to_code, to_decimal, to_optional_code
-from .rollup import CostCalculator
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS v2_item (
@@ -434,7 +433,6 @@ def merge_temps(bom: Version, temps: Sequence[Temp]) -> set[str]:
         bom.add_item(Item(t.code, t.name, specification=t.specification))
         if t.code not in derived:
             bom.add_cost(CostRow(t.code, {CostHead.MATERIAL: t.material}))
-    calc = CostCalculator(bom, CostHead.MATERIAL)
     values: dict[str, Decimal | None] = {}
 
     def unit(code: str) -> Decimal | None:
@@ -443,11 +441,7 @@ def merge_temps(bom: Version, temps: Sequence[Temp]) -> set[str]:
                 values[code] = None  # 仮品番どうしが循環した時は未登録
                 values[code] = derive(derived[code])
             return values[code]
-        try:
-            result = calc.calculate(code)
-        except ValueError:
-            return None
-        return None if any(not bom.children(m) for m in result.missing) else result.total
+        return bom.cost_value(code, CostHead.MATERIAL)  # 空は子があっても足し上げない（Prices と同じ）
 
     def derive(t: Temp) -> Decimal | None:
         assert t.base is not None
@@ -789,29 +783,19 @@ def annual_of(ws: Workspace, product: str) -> Decimal | None:
 
 
 class Price(NamedTuple):
-    value: Decimal | None  # 材料費。循環して決まらない・1つも分からなければ None
-    full: bool  # 中の部品の材料費が全部分かるか
+    value: Decimal | None  # 材料費。登録が無ければ None
+    full: bool  # 材料費が分かるか
 
 
 class Prices:
-    """品番ごとの材料費。"""
+    """品番ごとの材料費。原価の表に登録された値だけを使い、空は子があっても足し上げない。"""
 
     def __init__(self, bom: Version) -> None:
         self._bom = bom
-        self._calc = CostCalculator(bom, CostHead.MATERIAL)
-        self._memo: dict[str, Price] = {}
 
     def of(self, code: str) -> Price:
-        if code not in self._memo:
-            try:
-                result = self._calc.calculate(code)
-            except ValueError:  # 構成が循環している
-                self._memo[code] = Price(None, False)
-            else:
-                # 組立品の未登録は子から足し上げて出るので、分からないのは子の無い品目の未登録だけ
-                full = result.total is not None and not any(not self._bom.children(m) for m in result.missing)
-                self._memo[code] = Price(result.total, full)
-        return self._memo[code]
+        value = self._bom.cost_value(code, CostHead.MATERIAL)
+        return Price(value, value is not None)
 
 
 class Effect(NamedTuple):
@@ -953,7 +937,7 @@ def calculate_heads(ws: Workspace, heads: Sequence[Head] = COMPARE_HEADS, produc
 def structure_money(ws: Workspace, plan: str, products: Sequence[str], codes: Iterable[str]) -> dict[str, Any]:
     """⑧の単価の列と、下の結果の行。DB は読むだけ。
 
-    prices: 品番 → 1個あたりの材料費の Price（中の一部が分からない組立品は full が偽）。
+    prices: 品番 → 1個あたりの材料費の Price（原価の表に材料費の無い品番は value が None・full が偽）。
     totals: 製品 → material（材料費小計・変えた後）・after／now（製造原価の変えた後／現行）・annual（年間台数）・
     incomplete（不完全）・own（⑩で費目を書き換えたか）。
     """

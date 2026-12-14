@@ -10,6 +10,7 @@ from unittest import mock
 from pathlib import Path
 
 import example_settings  # noqa: F401
+from test_study_level import with_sums
 from bomcost.api import Api
 from bomcost.model import BomLine, CostHead, CostRow, Item, Version, Volume
 from bomcost.store import Store
@@ -28,7 +29,7 @@ def version(lines: list[BomLine], costs: dict[str, str]) -> Version:
     for code, material in costs.items():
         v.add_cost(CostRow(code, {CostHead.MATERIAL: material}))
     v.add_volume(Volume("X", 1))
-    return v
+    return with_sums(v)  # 製品 X の材料費も登録する
 
 
 SIMPLE = [BomLine("X", "1", "OLD", 2), BomLine("X", "2", "S", 1)]
