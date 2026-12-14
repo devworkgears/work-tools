@@ -69,7 +69,7 @@ class Build(unittest.TestCase):
 
     def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
-        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
+        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "構成（全階層・レベル）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
         checks = [(r[0], r[1]) for r in got["確認"][1]]
         # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
         self.assertIn(("部品表に無い", "X9"), checks)
@@ -125,19 +125,19 @@ class Build(unittest.TestCase):
         return sum(r[9] * r[11] for r in rows[:rows.index([None] * len(head))] if r[11] is not None)
 
     def test_the_material_starts_at_the_erp_value_and_the_gap_is_an_adjustment_row(self) -> None:
-        # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ 調整。調整は現行で ERP の材料費に合わせる決まった額
+        # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ ずれ。ずれは現行で ERP の材料費に合わせる決まった額
         v = bom()
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
                                   CostHead.DIRECT: D(200)}))
         self.store.replace_bom(v, ALL, {"P1": {"own_other": "10", "own_finish": "20", "own_packing": "5"}})
         foot, at, checks = self.foot_of(["P1", "P2"])
-        self.assertEqual(list(foot), ["積上げ", "その他", "表面処理費", "包装費", "調整", "材料費小計", "加工費", "償却費",
+        self.assertEqual(list(foot), ["積上げ", "その他", "表面処理費", "包装費", "ずれ", "材料費小計", "加工費", "償却費",
                                           "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "差（%）",
                                           "年間台数", "年間の影響"])
         built = self.built_of("P1")
-        self.assertEqual(foot["調整"][11:13], [D(500) - built - 35, None])  # ERP の材料費が無い製品は空
+        self.assertEqual(foot["ずれ"][11:13], [D(500) - built - 35, None])  # ERP の材料費が無い製品は空
         self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
-        self.assertEqual(foot["材料費小計"][11], f'=L{at["積上げ"]}+L{at["その他"]}+L{at["表面処理費"]}+L{at["包装費"]}+L{at["調整"]}')
+        self.assertEqual(foot["材料費小計"][11], f'=L{at["積上げ"]}+L{at["その他"]}+L{at["表面処理費"]}+L{at["包装費"]}+L{at["ずれ"]}')
         # 打ち替える前の製造原価は、ERP の材料費で計算したシステムの値（差は部品を替えた分だけ）
         now = breakdown(D(500), registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
         self.assertEqual(foot["製造原価（現行）"][11], now)
@@ -152,7 +152,7 @@ class Build(unittest.TestCase):
         self.store.replace_bom(v, ALL)
         self.assertEqual(self.built_of("P1"), 0)
         foot, at, _ = self.foot_of(["P1"])
-        self.assertEqual(foot["調整"][11], D(500))
+        self.assertEqual(foot["ずれ"][11], D(500))
 
     def test_the_product_items_compare_the_erp_value_and_check_level_one(self) -> None:
         built = self.built_of("P1")
@@ -312,6 +312,23 @@ class Build(unittest.TestCase):
         self.assertTrue(sheet.auto_filter.ref)
         self.assertNotIn("現行（全階層）", book.sheetnames)
 
+    def test_the_level_form_puts_the_quantity_per_parent_in_the_column_of_its_level(self) -> None:
+        # 見本: P1 は U×1・K×1・S×1、P2 は U×2・K×4・S×1。U は組立品（K×2・V×1）、V の下に B×3
+        sheet = self.book()["構成（全階層・レベル）"]
+        head = [sheet.cell(row=1, column=c).value for c in range(1, 14)]
+        self.assertEqual(head[:11], ["風船", "サブ番号", "品番", "名称", "仕様", "材料", "状態", "1", "2", "3", "単価"])
+        self.assertEqual([h.split("\n")[0] for h in head[11:]], ["P1", "P2"])
+        rows = {}
+        for r in range(2, sheet.max_row + 1):
+            rows.setdefault(sheet.cell(row=r, column=3).value, []).append([sheet.cell(row=r, column=c).value for c in range(8, 14)])
+        self.assertEqual(rows["B"], [[None, None, 3, Prices(self.store.load_bom()).of("B").value, 3, 6]])
+        self.assertIn([None, 2, None, Prices(self.store.load_bom()).of("K").value, 2, 4], rows["K"])  # U の中の K
+        # 1段目は、使う製品の数量がそろう時だけ（S は 1 と 1、U は 1 と 2）
+        self.assertEqual(rows["S"][0][0], 1)
+        self.assertIsNone(rows["U"][0][0])
+        self.assertEqual(sheet.freeze_panes, "L2")
+        self.assertTrue(sheet.auto_filter.ref)
+
     def test_an_old_quote_is_colored_in_the_items_and_not_shown_in_the_grid(self) -> None:
         v = bom()
         v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(1)}))
@@ -381,7 +398,7 @@ class Build(unittest.TestCase):
         self.assertEqual(sheet.cell(row=cells["差（%）"], column=13).number_format, "0.0%")
         self.assertIsNone(sheet.cell(row=cells["差（%）"], column=12).value)
         self.assertEqual(sheet.cell(row=cells["材料費小計"], column=13).value,
-                         "=" + "+".join(f"M{cells[n]}" for n in ("積上げ", "その他", "表面処理費", "包装費", "調整")))
+                         "=" + "+".join(f"M{cells[n]}" for n in ("積上げ", "その他", "表面処理費", "包装費", "ずれ")))
         self.assertNotIn("製造原価（現行）", cells)
         rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in sheet.conditional_formatting._cf_rules.items()}
         self.assertEqual(rules[f"M2:M{last}"], ["M2<>L2"])
@@ -405,7 +422,7 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(r.status, 200, r.body[:200])
         self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "構成（全階層・レベル）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
         self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (12, 13)], ["P1", "P2"])
         conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
