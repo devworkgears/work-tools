@@ -69,7 +69,7 @@ class Build(unittest.TestCase):
 
     def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
-        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "構成（全階層・レベル）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
+        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
         checks = [(r[0], r[1]) for r in got["確認"][1]]
         # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
         self.assertIn(("部品表に無い", "X9"), checks)
@@ -265,54 +265,13 @@ class Build(unittest.TestCase):
         self.assertEqual(flat.cell(row=cells["差"], column=11).value, f"=K{cells['製造原価']}-J{cells['製造原価']}")
         self.assertNotIn("現行（風船なし）", book.sheetnames)
 
-    def test_all_levels_are_a_flat_list_to_look_at(self) -> None:
-        # 見本: P1 は U×1・K×1・S×1、P2 は U×2・K×4・S×1。U は組立品（K×2・V×1）、V の下に B×3
-        book = self.book()
-        sheet = book["構成（全階層）"]
-        head = [sheet.cell(row=1, column=c).value for c in range(1, 11)]
-        self.assertEqual(head, ["段", "風船", "サブ番号", "品番", "名称", "仕様", "材料", "状態", "親あたり数量", "単価"])
-        self.assertEqual([sheet.cell(row=1, column=c).value.split("\n")[0] for c in (11, 12)], ["P1", "P2"])
-        rows: dict[tuple[int, str], int] = {}
-        for r in range(2, sheet.max_row + 1):
-            rows[(sheet.cell(row=r, column=1).value, sheet.cell(row=r, column=4).value)] = r
-        u, v, b = rows[(1, "U")], rows[(2, "V")], rows[(3, "B")]
-        # 製品の列は製品1台あたりの数量（下の段も）。親あたり数量は下の段だけ
-        self.assertEqual([sheet.cell(row=b, column=c).value for c in (9, 11, 12)], [3, 3, 6])
-        self.assertEqual([sheet.cell(row=rows[(2, "K")], column=c).value for c in (11, 12)], [2, 4])
-        self.assertEqual([sheet.cell(row=u, column=c).value for c in (9, 11, 12)], [None, 1, 2])
-        self.assertEqual(sheet.cell(row=u, column=10).value, Prices(self.store.load_bom()).of("U").value)
-        self.assertFalse(sheet.cell(row=b, column=5).alignment.indent)  # 名称は字下げしない（段は段の列で見る）
-        # 式も行の畳みも無く、フィルタで絞る
-        values = [sheet.cell(row=r, column=c).value for r in range(2, sheet.max_row + 1) for c in range(1, 13)]
-        self.assertFalse([x for x in values if isinstance(x, str) and x.startswith("=")])
-        self.assertEqual((sheet.row_dimensions[v].outline_level, sheet.row_dimensions[v].hidden), (0, False))
-        self.assertTrue(sheet.auto_filter.ref)
-        self.assertNotIn("現行（全階層）", book.sheetnames)
-
-    def test_the_level_form_puts_the_quantity_per_parent_in_the_column_of_its_level(self) -> None:
-        # 見本: P1 は U×1・K×1・S×1、P2 は U×2・K×4・S×1。U は組立品（K×2・V×1）、V の下に B×3
-        sheet = self.book()["構成（全階層・レベル）"]
-        head = [sheet.cell(row=1, column=c).value for c in range(1, 14)]
-        self.assertEqual(head[:11], ["風船", "サブ番号", "品番", "名称", "仕様", "材料", "状態", "1", "2", "3", "単価"])
-        self.assertEqual([h.split("\n")[0] for h in head[11:]], ["P1", "P2"])
-        rows = {}
-        for r in range(2, sheet.max_row + 1):
-            rows.setdefault(sheet.cell(row=r, column=3).value, []).append([sheet.cell(row=r, column=c).value for c in range(8, 14)])
-        self.assertEqual(rows["B"], [[None, None, 3, Prices(self.store.load_bom()).of("B").value, 3, 6]])
-        self.assertIn([None, 2, None, Prices(self.store.load_bom()).of("K").value, 2, 4], rows["K"])  # U の中の K
-        # 1段目は、使う製品の数量がそろう時だけ（S は 1 と 1、U は 1 と 2）
-        self.assertEqual(rows["S"][0][0], 1)
-        self.assertIsNone(rows["U"][0][0])
-        self.assertEqual(sheet.freeze_panes, "L2")
-        self.assertTrue(sheet.auto_filter.ref)
-
     def test_an_old_quote_is_colored_in_the_items_and_not_shown_in_the_grid(self) -> None:
         v = bom()
         v.add_cost(CostRow("P1", {CostHead.PROCESSING: D(1)}))
         self.store.replace_bom(v, ALL, {"K": {"quoted": "2020-01-01"}, "S": {"quoted": date.today().isoformat()},
                                         "P1": {"quoted": "2020-01-01"}})
         book = self.book()
-        for name in ("構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）"):
+        for name in ("構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）"):
             self.assertNotIn("最終見積日", [c.value for c in book[name][1]], name)
         for name, key, at in (("品目（部品）", "K", 6), ("品目（製品）", "P1", 4)):
             sheet = book[name]
@@ -399,7 +358,7 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(r.status, 200, r.body[:200])
         self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "構成（全階層）", "構成（全階層・レベル）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（2列・風船なし）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行"])
         self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (12, 13)], ["P1", "P2"])
         conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
