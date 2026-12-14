@@ -10,9 +10,9 @@
                  材料費（ERP）は見比べるための行。そこから製造原価・現行との差・年間の影響までを式で出す。
                  数量を打ち替えると、隠したシート（現行）と比べて色が付く
     品目（製品） 製品の費目（式）と、ERP の材料費との見比べ（自身・自身以外・積上げ（現行）・ERP との差。合わない所に色）
-    構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は畳んである）
+    構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は灰色）
     構成と原価（風船なし） 風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形（比べ方は構成と原価と同じ）
-    構成・品目   全階層の構成と、出てくる品番（画面の［構成Excel］と同じ）
+    品目（部品） 全階層の構成に出てくる部品
     計算条件     出力日時・取り込んだ日時・率・年間台数の出どころ
     確認         見つからない品番・単価の分からない部品・登録の無い費目など
     現行・現行（風船なし） 構成と原価・構成と原価（風船なし）の格子の、出した時の写し（隠したシート）
@@ -130,8 +130,8 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "") -> list[She
         sheets += [grid, _grid(ws, products, rates, [], pair=True)[0], flat, deep]
         now_sheet = [(name, g[1], [[None if isinstance(v, Formula) else v for v in r] for r in found], SheetStyle(hidden=True))
                      for name, g, found in ((NOW_SHEET, grid, grid_rows), (NOW_FLAT, flat, flat_rows), (NOW_DEEP, deep, deep_rows))]
-        for name, head, rows in whole_structure(ws, PLAN):
-            sheets += _item_sheets(ws, products, rows, rate_cells, checks) if name == "品目" else [("構成（全階層）", head, rows)]
+        items = next(rows for name, _, rows in whole_structure(ws, PLAN) if name == "品目")
+        sheets += _item_sheets(ws, products, items, rate_cells, checks)
     for p in products:
         annual = annual_of(ws, p)
         conditions.append(["年間台数", p, None, annual, "部品表" if annual is not None else "未登録"])
@@ -146,7 +146,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
 
     数量の打ち替えの見せ方は2通り。pair が偽なら製品ごとに1列で、隠したシート（現行）の同じ行と比べて色を付ける
     （行の位置は右端の畳んだ列が持つので、行を足しても並べ替えてもずれない。足した行は数量に色）。
-    pair が真なら製品ごとに現行と変更後の2列を並べ、現行の列は畳んでおく。
+    pair が真なら製品ごとに現行と変更後の2列を並べる（現行の列は灰色で、畳まない）。
     balloon が偽なら風船・サブ番号の列を除き、同じ品番の行を1行にまとめて数量を足す（品番の順）。
     now_sheet は pair が偽の時に比べる隠したシートの名前。
     levels が真なら、組立品の下の段を差し込んで行のグループで畳む（左に段の列、状態の右に親あたり数量の列。
@@ -282,7 +282,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     shown = head[grid_left:]
     if pair:
         shown = [h for name in shown for h in (f"現行\n{name}", name)]
-        fold = [_column(c) for c in at_col]
+        fold = []
     else:
         shown = [*shown, "現行の行"]
         fold = [_column(key + 1)]

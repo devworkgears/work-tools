@@ -69,7 +69,7 @@ class Build(unittest.TestCase):
 
     def test_the_sheets_and_what_goes_to_the_check_sheet(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
-        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
+        self.assertEqual(list(got), ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
         checks = [(r[0], r[1]) for r in got["確認"][1]]
         # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い・構成の無い品番は列に出さない
         self.assertIn(("部品表に無い", "X9"), checks)
@@ -357,14 +357,14 @@ class Build(unittest.TestCase):
             self.assertTrue(sheet.cell(row=cells["製造原価"], column=5).font.bold)
             self.assertEqual(sheet["J2"].number_format, "#,##0.00;[Red]-#,##0.00")
 
-    def test_the_two_column_form_puts_the_current_quantity_beside_and_folds_it(self) -> None:
+    def test_the_two_column_form_puts_the_current_quantity_beside_unfolded(self) -> None:
         book = self.book()
         sheet = book["構成と原価（2列）"]
         head = [sheet.cell(row=1, column=c).value for c in range(13, 17)]
         self.assertEqual([h.split("\n")[:2] for h in head], [["現行", "P1"], ["P1", self.store.load_bom().items["P1"].name],
                                                             ["現行", "P2"], ["P2", self.store.load_bom().items["P2"].name]])
-        self.assertTrue(sheet.column_dimensions["M"].hidden)
-        self.assertTrue(sheet.column_dimensions["O"].hidden)
+        self.assertFalse(sheet.column_dimensions["M"].hidden)  # 現行の列は畳まない
+        self.assertFalse(sheet.column_dimensions["O"].hidden)
         cells = {sheet.cell(row=r, column=5).value: r for r in range(2, sheet.max_row + 1)}
         last = cells[None] - 1
         for r in range(2, last + 1):
@@ -394,7 +394,7 @@ class FromSearch(unittest.TestCase):
         self.assertEqual(r.status, 200, r.body[:200])
         self.assertIn("filename*=UTF-8''%E6%A7%8B%E6%88%90%E5%8E%9F%E4%BE%A1_", r.headers["Content-Disposition"])  # 構成原価_
         book = load_openpyxl().load_workbook(io.BytesIO(r.body))
-        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "構成（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
+        self.assertEqual(book.sheetnames, ["構成と原価", "構成と原価（2列）", "構成と原価（風船なし）", "構成と原価（全階層）", "品目（製品）", "品目（部品）", "計算条件", "確認", "現行", "現行（風船なし）", "現行（全階層）"])
         self.assertEqual([book["構成と原価"].cell(row=1, column=c).value.split("\n")[0] for c in (13, 14)], ["P1", "P2"])
         conditions = {(r[0], r[2]): r[3] for r in book["計算条件"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(conditions[("出力", "品番の一覧")], "品番検索")
