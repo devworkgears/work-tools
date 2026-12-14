@@ -125,17 +125,22 @@ class Build(unittest.TestCase):
         return sum(r[9] * r[11] for r in rows[:rows.index([None] * len(head))] if r[11] is not None)
 
     def test_the_material_starts_at_the_erp_value_and_the_gap_is_an_adjustment_row(self) -> None:
-        # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ ずれ。ずれは現行で ERP の材料費に合わせる決まった額
+        # 1列の形: 材料費小計 ＝ 積上げ ＋ 品番自身の費目 ＋ ずれ。ずれは 材料費小計（ERP）− 積上げ（現行）− 費目 の式
+        # （費目を打ち直すとずれも計算し直され、打ち替えなければ材料費小計は ERP の値）
         v = bom()
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
                                   CostHead.DIRECT: D(200)}))
         self.store.replace_bom(v, ALL, {"P1": {"own_other": "10", "own_finish": "20", "own_packing": "5"}})
         foot, at, checks = self.foot_of(["P1", "P2"])
-        self.assertEqual(list(foot), ["積上げ", "その他", "表面処理費", "包装費", "ずれ", "材料費小計", "加工費", "償却費",
-                                          "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "差（%）",
-                                          "年間台数", "年間の影響"])
+        self.assertEqual(list(foot), ["積上げ", "その他", "表面処理費", "包装費", "積上げ（現行）", "材料費小計（ERP）", "ずれ", "材料費小計",
+                                          "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差",
+                                          "差（%）", "年間台数", "年間の影響"])
         built = self.built_of("P1")
-        self.assertEqual(foot["ずれ"][11:13], [D(500) - built - 35, None])  # ERP の材料費が無い製品は空
+        self.assertEqual(foot["積上げ（現行）"][11:13], [built, self.built_of("P2")])
+        self.assertEqual(foot["材料費小計（ERP）"][11:13], [D(500), None])
+        self.assertEqual(foot["ずれ"][11], f'=L{at["材料費小計（ERP）"]}-L{at["積上げ（現行）"]}-L{at["その他"]}-L{at["表面処理費"]}'
+                                           f'-L{at["包装費"]}')
+        self.assertIsNone(foot["ずれ"][12])  # ERP の材料費が無い製品は空
         self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
         self.assertEqual(foot["材料費小計"][11], f'=L{at["積上げ"]}+L{at["その他"]}+L{at["表面処理費"]}+L{at["包装費"]}+L{at["ずれ"]}')
         # 打ち替える前の製造原価は、ERP の材料費で計算したシステムの値（差は部品を替えた分だけ）
@@ -144,13 +149,25 @@ class Build(unittest.TestCase):
         p = at["製造原価（現行）"]
         self.assertEqual(foot["差（%）"][11], f'=IF(OR(L{p}="",L{p}=0),"",L{at["差"]}/L{p})')
 
-    def test_a_product_without_built_sum_gets_the_whole_erp_value_as_the_adjustment(self) -> None:
-        v = bom(K="0", S="0", B="0")
+    def test_the_two_column_form_fixes_the_gap_when_the_current_structure_is_corrected(self) -> None:
+        # 2列の形: 現行の列の材料費小計は ERP の値、ずれは そこ − 現行の積上げ − 費目 の式。変更後の列のずれは現行の列を見る
+        v = bom()
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500)}))
-        self.store.replace_bom(v, ALL)
-        self.assertEqual(self.built_of("P1"), 0)
-        foot, at, _ = self.foot_of(["P1"])
-        self.assertEqual(foot["ずれ"][11], D(500))
+        self.store.replace_bom(v, ALL, {"P1": {"own_other": "10"}})
+        book = load_openpyxl().load_workbook(io.BytesIO(save_workbook(write_sheets(build(self.store, ["P1", "P2"])))))
+        sheet = book["構成と原価（2列）"]
+        cells = {sheet.cell(row=r, column=5).value: r for r in range(2, sheet.max_row + 1)}
+        self.assertNotIn("材料費小計（ERP）", cells)
+        self.assertNotIn("積上げ（現行）", cells)
+        row = lambda name, col: sheet.cell(row=cells[name], column=col).value  # noqa: E731
+        self.assertEqual(row("材料費小計", 12), 500)  # 現行の列（L）
+        self.assertEqual(row("ずれ", 12), f'=L{cells["材料費小計"]}-L{cells["積上げ"]}-L{cells["その他"]}-L{cells["表面処理費"]}'
+                                          f'-L{cells["包装費"]}')
+        self.assertEqual(row("ずれ", 13), f'=L{cells["ずれ"]}')  # 変更後の列（M）
+        self.assertEqual(row("材料費小計", 13), "=" + "+".join(f"M{cells[n]}" for n in ("積上げ", "その他", "表面処理費", "包装費", "ずれ")))
+        # ERP の材料費が無い製品（P2）は、ずれが空で、現行の材料費小計も式
+        self.assertIsNone(row("ずれ", 14))
+        self.assertEqual(row("材料費小計", 14), "=" + "+".join(f"N{cells[n]}" for n in ("積上げ", "その他", "表面処理費", "包装費", "ずれ")))
 
     def test_the_product_items_show_the_values_without_comparing_them(self) -> None:
         # 品目（製品）は原価の表の値のままで、値どうしを見比べない（色も確認の行も無い）。数字として読めない値だけ確認に出す
@@ -168,7 +185,7 @@ class Build(unittest.TestCase):
         self.assertIn(("数字として読めない", "P2"), kinds)
         # 構成と原価の下の行には、材料費の内訳を出さない
         foot, _, _ = self.foot_of(["P2"])
-        self.assertFalse(set(foot) & {"材料費（自身）", "材料費（自身以外）", "積上げ（現行）"})
+        self.assertFalse(set(foot) & {"材料費（自身）", "材料費（自身以外）"})
         self.assertIsNone(foot["その他"][11])
 
     def test_stuff_sits_right_of_the_specification_and_items_are_split(self) -> None:
