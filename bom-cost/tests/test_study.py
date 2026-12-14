@@ -1,6 +1,7 @@
 """設計検討: どの画面からの変更も1つの箇所の集まりに書くこと・後勝ち・読み直しの確認・計算・版。データは架空。"""
 
 import base64
+import csv
 import io
 import json
 import sqlite3
@@ -35,7 +36,7 @@ from bomcost.study import (
     where_used,
     Workspace,
 )
-from bomcost.studyapi import _change_row, changes_by_product, summarize_changes
+from bomcost.studyapi import SAMPLES_DIR, _change_row, changes_by_product, summarize_changes
 
 ALL = ("item", "bom_line", "cost", "volume")
 # 設計検討の見本（samples_v2）の品番
@@ -887,11 +888,24 @@ class StudyApiFlow(unittest.TestCase):
         self.assertGreaterEqual(len(balloons(P1, "BT0008-001")), 3)
         # 6) ASSY の下にさらに ASSY・品番
         self.assertIn(("HG0040-001", "1"), balloons(P1, "PN0041-001"))
-        # 製品・組立品の材料費も登録し、その値は直下の部品の材料費×数量の合計と食い違わない
+        # 組立品の材料費は直下の部品の材料費×数量の合計。製品の材料費は 自身 ＋ 自身以外 で、
+        # ずれ（材料費 − 積上げ − 品番自身の3つ）は 0。例として、自身が3つの和と違う PR1002・PR1004、
+        # 自身以外が積上げと違う PR1503、丸ごと買う PR2003 はずれる
+        # 内訳は見本の CSV から読む（テストの設定は見出しを読み替えるので、取り込んだ属性には入らない列がある）
+        with (SAMPLES_DIR / "原価.csv").open(encoding="utf-8-sig") as f:
+            cost = {r["原価の品番"]: r for r in csv.DictReader(f)}
+        gaps = {"PR1002-001": Decimal(80), "PR1004-001": Decimal(-10), "PR1503-001": Decimal(150), "PR2003-001": Decimal(2308)}
         for code in [c for c in v.items if v.children(c)]:
             with self.subTest(code=code):
+                material = v.cost_value(code, CostHead.MATERIAL)
                 below = sum(l.quantity * v.cost_value(l.child, CostHead.MATERIAL) for l in v.children(code))
-                self.assertEqual(v.cost_value(code, CostHead.MATERIAL), below)
+                if code not in v.volumes:
+                    self.assertEqual(material, below)
+                    continue
+                r = cost[code]
+                self.assertEqual(material, Decimal(r["材料費（自身）"]) + Decimal(r["材料費（自身以外）"]))
+                heads = sum(Decimal(r[n] or 0) for n in ("その他", "表面処理費", "包装費"))
+                self.assertEqual(material - below - heads, gaps.get(code, Decimal(0)))
 
     def test_api_made_outside_the_db_thread_works(self) -> None:
         # 立てる時と同じ形: DB は作業のスレッドで開き、Api は別のスレッドで作る
