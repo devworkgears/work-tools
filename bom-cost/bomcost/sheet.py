@@ -6,8 +6,8 @@
 品番の一覧は、1行に1品番のテキスト（.txt）か、1列目に品番を並べた .csv・.xlsx（1行目が見出しでもよい）。
 部品表は画面の取り込みで入れた物を読むだけ。出す Excel のシート:
     構成と原価   ⑧の形（風船・品番（現行）・品番・名称…・単価・製品ごとの数量）。品番・単価を打ち替えると色が付く。
-                 下の材料費小計は、単価 × 数量の縦の合計（積上げ）＋ 品番自身の費目（積上げ（現行）が 0 の製品だけ ERP ＋ 積上げ）。
-                 材料費（ERP）は見比べるための行。そこから製造原価・現行との差・年間の影響までを式で出す。
+                 下の材料費小計は、単価 × 数量の縦の合計（積上げ）＋ 品番自身の費目 ＋ 調整（現行で ERP の材料費に合わせる値）。
+                 そこから製造原価・現行との差（と %）・年間の影響までを式で出す。
                  数量を打ち替えると、隠したシート（現行）と比べて色が付く
     品目（製品） 製品の費目（式）と、ERP の材料費との見比べ（自身・自身以外・積上げ（現行）・ERP との差。合わない所に色）
     構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は灰色。下の行も両方を式で出し、差は引き算）
@@ -56,8 +56,8 @@ CALC_FILL, TOTAL_FILL = "EEF3F8", "DCE6F1"
 LINE, SPLIT = "BFBFBF", "595959"
 MONEY = "#,##0.00;[Red]-#,##0.00"
 TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い線を引いて濃くする行
-RESULTS = ("差", "年間の影響")  # 太字にする行
-ERP = "材料費（ERP）"  # 製品の材料費（原価の表の値）。見比べる元（積上げ（現行）が 0 の製品だけ材料費小計の土台）
+RESULTS = ("差", "差（%）", "年間の影響")  # 太字にする行
+ADJUST = "調整"  # ERP の材料費 −（積上げ（現行）＋ 品番自身の費目）。現行の材料費小計を ERP の値に合わせる、決まった額
 OTHERS, OWN = "材料費（自身以外）", "材料費（自身）"  # 材料費のうち子から来る分と、品番自身の分（原価の表の見出しと同じ語）
 CENT = Decimal("0.005")  # 合う・合わないを見る時の許し
 WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
@@ -206,12 +206,12 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
                        "使う製品: " + "・".join(dict.fromkeys(users))])
     # 下の行: 1行あけて、名称の列に費目の名前、単価の列に率、製品の列に値か式
     foot = len(rows) + 1  # 見出しを除いた行の位置（0 から）で、1行あけた次
-    # 材料費小計は 積上げ ＋ 品番自身の費目（積上げは製品自身にかかる分を含まないため）。積上げ（現行）が 0 の製品だけ、
-    # ERP の材料費 ＋ 積上げ（足した部品の分だけ差になる）。ERP の材料費は見比べるための行で、ERP とのずれは品目（製品）で見る
+    # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ 調整。調整は現行で ERP の材料費に合わせる決まった額なので、
+    # 打ち替えなければ ERP の値になり、打ち替えた分だけ動く（ERP の材料費が無い製品は調整が空）
     own_labels = [label for name, label in COST_TEXTS if name in SELF_HEADS]
     # pair の時は、現行の列にも同じ式で出し、差は 変更後 − 現行（どのセルを打ち替えても差に効く。製造原価（現行）の行は要らない）
-    labels = ["積上げ", ERP, *own_labels, "材料費小計", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
-              *([] if pair else ["製造原価（現行）"]), "差", "年間台数", "年間の影響"]
+    labels = ["積上げ", *own_labels, ADJUST, "材料費小計", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
+              *([] if pair else ["製造原価（現行）"]), "差", "差（%）", "年間台数", "年間の影響"]
     at_row = {name: foot + i + top for i, name in enumerate(labels)}  # Excel の行番号
     grid_rows = list(rows)
     total = key + (0 if pair else 1)  # 列の数
@@ -222,14 +222,13 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
     lines["諸経費"][left], lines["諸経費"][left + 1] = "率", rates.adjustment
     lines["間接費"][left], lines["間接費"][left + 1] = "率", rates.indirect
     formats = {(foot + labels.index(n), left + 1): PERCENT for n in ("諸経費", "間接費")}
-    def costs(c: str, price: str, given: dict[str, Any], on_erp: bool) -> tuple[dict[str, Any], dict[str, str]]:
+    def costs(c: str, price: str, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
         """1つの列（c）の積上げから製造原価まで。price は単価の列、given は原価の表から来る行の値か式。"""
         cell = {name: f"{c}{at_row[name]}" for name in labels}
         return {
             "積上げ": Formula(f"=SUMPRODUCT(${price}${top}:${price}${bottom},{c}{top}:{c}{bottom})"),
             **given,
-            "材料費小計": Formula(f"={cell[ERP]}+{cell['積上げ']}" if on_erp else
-                             "=" + "+".join(cell[x] for x in ("積上げ", *own_labels))),
+            "材料費小計": Formula("=" + "+".join(cell[x] for x in ("積上げ", *own_labels, ADJUST))),
             "諸経費": Formula(f"=({cell['材料費小計']}+{cell['加工費']}+{cell['償却費']})*${price_col}${at_row['諸経費']}"),
             "材料費合計": Formula(f"={cell['材料費小計']}+{cell['加工費']}+{cell['償却費']}+{cell['諸経費']}"),
             "間接費": Formula(f"={cell['材料費合計']}*${price_col}${at_row['間接費']}"),
@@ -242,21 +241,24 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         annual = annual_of(ws, p)
         amounts = {name: _amount(ws, p, name, checks) for name in SELF_HEADS}
         erp = ws.bom.cost_value(p, CostHead.MATERIAL)
-        on_erp = built_now[i] == 0 and erp is not None  # 積上げ（現行）が 0 の製品は ERP を土台にする
-        given = {ERP: erp, **{label: amounts[name] for name, label in COST_TEXTS if name in SELF_HEADS},
+        material = built_now[i] + sum(amounts[n] or 0 for n in SELF_HEADS)  # 調整の前の、現行の材料費小計
+        given = {**{label: amounts[name] for name, label in COST_TEXTS if name in SELF_HEADS},
+                 ADJUST: None if erp is None else erp - material,
                  "加工費": own.processing, "償却費": own.amortization, "直接費": own.direct}
         if pair:
             # 現行の列に原価の表の値と式、変更後の列は現行の列のセルを見る（変更後だけ打てば、その製品だけ変わる）
-            now_values, now_cell = costs(_column(at_col[i]), now_col, given, on_erp)
-            values, cell = costs(c, price_col, {k: None if v is None else Formula(f"={now_cell[k]}") for k, v in given.items()}, on_erp)
+            now_values, now_cell = costs(_column(at_col[i]), now_col, given)
+            values, cell = costs(c, price_col, {k: None if v is None else Formula(f"={now_cell[k]}") for k, v in given.items()})
             values["差"] = Formula(f"={cell['製造原価']}-{now_cell['製造原価']}")
+            values["差（%）"] = Formula(f'=IF({now_cell["製造原価"]}=0,"",{cell["差"]}/{now_cell["製造原価"]})')
             for name, value in now_values.items():
                 lines[name][at_col[i] - 1] = value
         else:
-            material = erp if on_erp else built_now[i] + sum(amounts[n] or 0 for n in SELF_HEADS)
-            values, cell = costs(c, price_col, given, on_erp)
-            values["製造原価（現行）"] = breakdown(material, own, rates=rates).value(Head.MANUFACTURING)
+            values, cell = costs(c, price_col, given)
+            values["製造原価（現行）"] = breakdown(material if erp is None else erp, own, rates=rates).value(Head.MANUFACTURING)
             values["差"] = Formula(f'=IF({cell["製造原価（現行）"]}="","",{cell["製造原価"]}-{cell["製造原価（現行）"]})')
+            values["差（%）"] = Formula(f'=IF(OR({cell["製造原価（現行）"]}="",{cell["製造原価（現行）"]}=0),"",'
+                                       f'{cell["差"]}/{cell["製造原価（現行）"]})')
         values["年間台数"] = annual
         values["年間の影響"] = Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})')
         for name, line in lines.items():
@@ -266,8 +268,6 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
             if values[name] is None:
                 marks[(foot + labels.index(name), at_col[i])] = (BAD_FILL, why)
                 checks.append([why.split("（")[0], p, why])
-        if on_erp:
-            marks[(foot + labels.index("材料費小計"), at_col[i])] = (OLD_FILL, "積上げ（現行）が 0 なので ERP の材料費 ＋ 積上げ")
     rows += [lines[name] for name in labels]
     shown = head[grid_left:]
     if pair:
@@ -339,7 +339,7 @@ def _deep_list(ws: Workspace, products: list[str]) -> Sheet:
 
 ITEM_HEAD = ["品番", "名称", "仕様", "材料", "最終見積日", "年間台数", "材料費", "製造原価"]
 # 品目（製品）の列。材料費から製造原価までは式（率は計算条件のシートを見る）。右の4列は ERP の材料費との見比べ
-ERP_GAP = "ERP との差"  # 材料費（ERP）− 積上げ（現行）− 品番自身の費目。構成と原価の材料費小計が ERP からずれる分
+ERP_GAP = "ERP との差"  # 製品の材料費 − 積上げ（現行）− 品番自身の費目。構成と原価の調整の行と同じ額
 PRODUCT_HEAD = ["品番", "名称", "最終見積日", "年間台数", "材料費", "加工費", "償却費", "諸経費", "材料費合計", "間接費", "直接費", "製造原価",
                 OWN, OTHERS, "積上げ（現行）", ERP_GAP]
 
@@ -488,7 +488,7 @@ def _painter(total: int, bottom: int, refs: set[int], splits: set[int], left: in
                 if strong or label in RESULTS or c == name:
                     cell.font = bold
                 if c != name:
-                    cell.number_format = "#,##0" if label == "年間台数" else MONEY
+                    cell.number_format = {"年間台数": "#,##0", "差（%）": PERCENT}.get(label, MONEY)
         for c in range(total):
             sheet.column_dimensions[_column(c + 1)].width = widths[c] if c < len(widths) else 12
 

@@ -124,35 +124,35 @@ class Build(unittest.TestCase):
         head, rows = self.sheets([product])["構成と原価"]
         return sum(r[9] * r[11] for r in rows[:rows.index([None] * len(head))] if r[11] is not None)
 
-    def test_the_material_is_the_built_sum_plus_the_own_heads_and_erp_is_only_shown(self) -> None:
-        # 材料費小計は 積上げ ＋ 品番自身の費目。ERP の材料費は見比べる行で、計算に使わない
+    def test_the_material_starts_at_the_erp_value_and_the_gap_is_an_adjustment_row(self) -> None:
+        # 材料費小計は 積上げ ＋ 品番自身の費目 ＋ 調整。調整は現行で ERP の材料費に合わせる決まった額
         v = bom()
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.PROCESSING: D(100), CostHead.AMORTIZATION: D(50),
                                   CostHead.DIRECT: D(200)}))
         self.store.replace_bom(v, ALL, {"P1": {"own_other": "10", "own_finish": "20", "own_packing": "5"}})
         foot, at, checks = self.foot_of(["P1", "P2"])
-        self.assertEqual(list(foot), ["積上げ", "材料費（ERP）", "その他", "表面処理費", "包装費", "材料費小計", "加工費", "償却費",
-                                          "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "年間台数", "年間の影響"])
-        self.assertEqual(foot["材料費（ERP）"][11:13], [D(500), None])
-        self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
-        self.assertEqual(foot["材料費小計"][11], f'=L{at["積上げ"]}+L{at["その他"]}+L{at["表面処理費"]}+L{at["包装費"]}')
-        # 打ち替える前の製造原価は、積上げ（現行）＋ 品番自身の費目 で計算したシステムの値（差は部品を替えた分だけ）
+        self.assertEqual(list(foot), ["積上げ", "その他", "表面処理費", "包装費", "調整", "材料費小計", "加工費", "償却費",
+                                          "諸経費", "材料費合計", "間接費", "直接費", "製造原価", "製造原価（現行）", "差", "差（%）",
+                                          "年間台数", "年間の影響"])
         built = self.built_of("P1")
-        now = breakdown(built + 35, registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
+        self.assertEqual(foot["調整"][11:13], [D(500) - built - 35, None])  # ERP の材料費が無い製品は空
+        self.assertEqual([foot[n][11] for n in ("その他", "表面処理費", "包装費")], [D(10), D(20), D(5)])
+        self.assertEqual(foot["材料費小計"][11], f'=L{at["積上げ"]}+L{at["その他"]}+L{at["表面処理費"]}+L{at["包装費"]}+L{at["調整"]}')
+        # 打ち替える前の製造原価は、ERP の材料費で計算したシステムの値（差は部品を替えた分だけ）
+        now = breakdown(D(500), registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
         self.assertEqual(foot["製造原価（現行）"][11], now)
+        p = at["製造原価（現行）"]
+        self.assertEqual(foot["差（%）"][11], f'=IF(OR(L{p}="",L{p}=0),"",L{at["差"]}/L{p})')
         self.assertNotIn("製品の材料費が未登録", {k for k, p, _ in checks if p == "P1"})
         self.assertIn(("製品の材料費が未登録", "P2"), {(k, p) for k, p, _ in checks})
 
-    def test_a_product_without_built_sum_starts_from_the_erp_value(self) -> None:
-        # 積上げ（現行）が 0 の製品だけ、ERP の材料費 ＋ 積上げ（足した部品の分だけ差になる）
+    def test_a_product_without_built_sum_gets_the_whole_erp_value_as_the_adjustment(self) -> None:
         v = bom(K="0", S="0", B="0")
         v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500)}))
         self.store.replace_bom(v, ALL)
         self.assertEqual(self.built_of("P1"), 0)
         foot, at, _ = self.foot_of(["P1"])
-        self.assertEqual(foot["材料費小計"][11], f'=L{at["材料費（ERP）"]}+L{at["積上げ"]}')
-        now = breakdown(D(500), registered_own(self.store.load_bom(), "P1"), rates=settings.rates()).value(Head.MANUFACTURING)
-        self.assertEqual(foot["製造原価（現行）"][11], now)
+        self.assertEqual(foot["調整"][11], D(500))
 
     def test_the_product_items_compare_the_erp_value_and_check_level_one(self) -> None:
         built = self.built_of("P1")
@@ -382,6 +382,12 @@ class Build(unittest.TestCase):
                          f"=L{cells['材料費合計']}+L{cells['間接費']}+L{cells['直接費']}")
         self.assertEqual(sheet.cell(row=cells["差"], column=13).value, f"=M{cells['製造原価']}-L{cells['製造原価']}")
         self.assertIsNone(sheet.cell(row=cells["差"], column=12).value)
+        now = f"L{cells['製造原価']}"
+        self.assertEqual(sheet.cell(row=cells["差（%）"], column=13).value, f'=IF({now}=0,"",M{cells["差"]}/{now})')
+        self.assertEqual(sheet.cell(row=cells["差（%）"], column=13).number_format, "0.0%")
+        self.assertIsNone(sheet.cell(row=cells["差（%）"], column=12).value)
+        self.assertEqual(sheet.cell(row=cells["材料費小計"], column=13).value,
+                         "=" + "+".join(f"M{cells[n]}" for n in ("積上げ", "その他", "表面処理費", "包装費", "調整")))
         self.assertNotIn("製造原価（現行）", cells)
         rules = {str(area.sqref): [r.formula[0] for r in found] for area, found in sheet.conditional_formatting._cf_rules.items()}
         self.assertEqual(rules[f"M2:M{last}"], ["M2<>L2"])
