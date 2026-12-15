@@ -90,20 +90,99 @@ class SameAsTheApp(unittest.TestCase):
         cost_sheet.write(cost_sheet.build(self.data, codes, (Decimal("0.1"), Decimal("0.2")), "codes.txt"), out)
         return openpyxl.load_workbook(io.BytesIO(app)), openpyxl.load_workbook(out)
 
+    def assert_same(self, codes: list[str]) -> None:
+        app, alone = self.books(codes)
+        self.assertEqual(alone.sheetnames, app.sheetnames)
+        for name in app.sheetnames:
+            want, got = sheet_facts(app[name]), sheet_facts(alone[name])
+            for key in want:
+                if key == "cells":
+                    diff = {k: (want["cells"].get(k), got["cells"].get(k)) for k in {*want["cells"], *got["cells"]}
+                            if want["cells"].get(k) != got["cells"].get(k)}
+                    self.assertEqual(diff, {}, f"{name} のセル")
+                else:
+                    self.assertEqual(got[key], want[key], f"{name} の {key}")
+
     def test_every_sheet_and_cell_is_the_same(self) -> None:
         for codes in COMBOS:
             with self.subTest(codes=codes):
-                app, alone = self.books(codes)
-                self.assertEqual(alone.sheetnames, app.sheetnames)
-                for name in app.sheetnames:
-                    want, got = sheet_facts(app[name]), sheet_facts(alone[name])
-                    for key in want:
-                        if key == "cells":
-                            diff = {k: (want["cells"].get(k), got["cells"].get(k)) for k in {*want["cells"], *got["cells"]}
-                                    if want["cells"].get(k) != got["cells"].get(k)}
-                            self.assertEqual(diff, {}, f"{name} のセル")
-                        else:
-                            self.assertEqual(got[key], want[key], f"{name} の {key}")
+                self.assert_same(codes)
+
+    def test_a_product_without_its_material_is_the_same_and_listed_in_the_checks(self) -> None:
+        # 見本の原価の表から PR1503-001 の材料費を消した物を、両方の作りに読ませる
+        costs = (SAMPLES_DIR / FILES["costs"]).read_text(encoding="utf-8-sig").splitlines()
+        head = costs[0].split(",")
+        at = head.index("材料費")
+        for i, line in enumerate(costs):
+            cells = line.split(",")
+            if cells[0] == "PR1503-001":
+                cells[at] = ""
+                costs[i] = ",".join(cells)
+        files = {k: self.dir / FILES[k] for k in FILES}
+        for k, path in files.items():
+            path.write_text("\n".join(costs) + "\n" if k == "costs" else (SAMPLES_DIR / FILES[k]).read_text(encoding="utf-8-sig"),
+                            encoding="utf-8")
+        version, kinds, _, attributes = import_tables([read_csv(p) for p in sorted(files.values())])
+        self.store.replace_bom(version, kinds, attributes)
+        self.data = cost_sheet.read_data(*(files[k] for k in ("items", "lines", "costs", "volumes")))
+        for codes in (["PR1503-001"], ["PR1001-001", "PR1503-001", "PR1002-001"]):
+            with self.subTest(codes=codes):
+                self.assert_same(codes)
+        for sheets in (build(self.store, ["PR1001-001", "PR1503-001"]),
+                       cost_sheet.build(self.data, ["PR1001-001", "PR1503-001"], (Decimal("0.1"), Decimal("0.2")))):
+            checks = next(s[2] for s in sheets if s[0] == "確認")
+            self.assertIn(["製品の材料費が未登録", "PR1503-001", "製品の材料費が未登録（ずれを空にし、積上げ＋品番自身の費目で計算）"],
+                          checks)
+            self.assertNotIn("PR1001-001", [r[1] for r in checks if r[0] == "製品の材料費が未登録"])
+
+
+class PartItemsOrder(unittest.TestCase):
+    """品目（部品）の並び: 構成と原価（1列の形）の格子で初めて出てきた順。データは見本（架空）。"""
+
+    def setUp(self) -> None:
+        kept = settings.current()
+        self.addCleanup(settings.use, kept)
+        settings.use(settings.Settings(adjustment_percent=Decimal(10), indirect_percent=Decimal(20)))
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.store = StudyStore(conn)
+        version, kinds, _, attributes = import_tables([read_csv(p) for p in sorted(SAMPLES_DIR.glob("*.csv"))])
+        self.store.replace_bom(version, kinds, attributes)
+        self.data = cost_sheet.read_data(*(SAMPLES_DIR / FILES[k] for k in ("items", "lines", "costs", "volumes")))
+
+    @staticmethod
+    def parts_and_grid(sheets: list) -> tuple[list[str], list[str]]:
+        found = {s[0]: s for s in sheets}
+        _, head, rows, *_ = found["構成と原価"]
+        code = head.index("品番")
+        grid = [r[code] for r in rows[:rows.index([None] * len(head))]]
+        return [r[0] for r in found["品目（部品）"][2]], list(dict.fromkeys(grid))
+
+    def test_both_follow_the_grid_rows(self) -> None:
+        # PR1001-001: 組立品 FR0010-001 の中にも BT0008-001 があるが、格子では ST0050-001（風船 20）の後（風船 31）
+        direct = ["FR0010-001", "ST0050-001", "CV0210-001", "BT0008-001", "MT0300-001"]
+        app = build(self.store, ["PR1001-001"])
+        alone = cost_sheet.build(self.data, ["PR1001-001"], (Decimal("0.1"), Decimal("0.2")))
+        for name, sheets in (("今の作り", app), ("単体版", alone)):
+            parts, grid = self.parts_and_grid(sheets)
+            self.assertEqual(parts, direct, name)
+            self.assertEqual(parts, grid, name)
+            self.assertGreater(parts.index("BT0008-001"), parts.index("ST0050-001"), name)
+
+    def test_several_products_list_each_part_once_in_the_grid_order(self) -> None:
+        codes = ["PR1001-001", "PR1002-001", "PR2003-001"]
+        app = build(self.store, codes)
+        alone = cost_sheet.build(self.data, codes, (Decimal("0.1"), Decimal("0.2")))
+        for name, sheets in (("今の作り", app), ("単体版", alone)):
+            parts, grid = self.parts_and_grid(sheets)
+            self.assertEqual(parts, grid, name)
+            self.assertEqual(len(parts), len(set(parts)), name)
+
+    def test_the_inside_parts_follow_the_direct_ones_when_asked(self) -> None:
+        # 今の作りで組立品の中まで出す時: 直下の品番（格子の順）の後ろに、FR0010-001 の中の部品をたどった順で
+        parts, _ = self.parts_and_grid(build(self.store, ["PR1001-001"], all_parts=True))
+        self.assertEqual(parts, ["FR0010-001", "ST0050-001", "CV0210-001", "BT0008-001", "MT0300-001",
+                                 "HG0040-001", "PN0041-001", "KB0120-001", "PL0030-001"])
 
     def test_the_gap_row_and_the_unchanged_cost(self) -> None:
         """何も打ち替えていない時: ずれは ERP − 積上げ（現行）− 品番自身の費目、製造原価（現行）は 4章の式の値。"""

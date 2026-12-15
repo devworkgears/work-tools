@@ -338,6 +338,8 @@ def grid_sheet(data: dict[str, Any], products: list[str], rates: tuple[Decimal, 
         values["年間の影響"] = Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})')
         for name, line in lines.items():
             line[at_col[i]] = values[name]
+        if erp is None:
+            checks.append(["製品の材料費が未登録", p, "製品の材料費が未登録（ずれを空にし、積上げ＋品番自身の費目で計算）"])
         for name, why in (("償却費", "償却費が未登録（0 として計算）"), ("直接費", "直接費が未登録（0 として計算）"),
                           ("年間台数", "年間台数が未登録")):
             if values[name] is None:
@@ -363,21 +365,6 @@ def grid_sheet(data: dict[str, Any], products: list[str], rates: tuple[Decimal, 
 
 # 6. 品目・計算条件・確認 ----------------------------------------------------------------
 
-def first_seen(data: dict[str, Any], products: list[str]) -> list[str]:
-    """構成に出てくる品番を、製品ごとに組立品の中まで深さ優先でたどった時に初めて出てきた順（品目（部品）の並び）。"""
-    seen: dict[str, None] = {}
-
-    def walk(code: str, path: frozenset[str]) -> None:
-        for (_, part), _ in direct(data, code).items():
-            seen.setdefault(part)
-            if part not in path:
-                walk(part, path | {part})
-
-    for p in products:
-        walk(p, frozenset({p}))
-    return list(seen)
-
-
 def is_old(quoted: str | None, today: date) -> bool:
     if not quoted:
         return False
@@ -395,9 +382,9 @@ def item_sheets(data: dict[str, Any], products: list[str], checks: list[list[Any
              *(amount(data, p, n, checks) for n in ("材料費（自身）", "材料費（自身以外）")),
              *(cost(data, p, n) for n in ("材料費", "加工費", "償却費", "諸経費")), amount(data, p, "材料費合計", checks),
              *(cost(data, p, n) for n in ("間接費", "直接費", "製造原価"))] for p in products]
-    used = {part for p in products for _, part in direct(data, p)}
     bought = []
-    for code in (c for c in first_seen(data, products) if c in used):
+    # 並びは構成と原価（1列の形）の格子で初めて出てきた順（同じ品番は1行）
+    for code in dict.fromkeys(r["left"][2] for r in grid_rows(data, products, True)):
         item = data["items"].get(code)
         bought.append([code, item["name"] if item else None, item["spec"] or None if item else None,
                        (item or {}).get("stuff") or None, data["annual"].get(code),

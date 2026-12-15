@@ -149,6 +149,18 @@ class Build(unittest.TestCase):
         p = at["製造原価（現行）"]
         self.assertEqual(foot["差（%）"][11], f'=IF(OR(L{p}="",L{p}=0),"",L{at["差"]}/L{p})')
 
+    def test_a_product_without_its_material_is_listed_in_the_checks(self) -> None:
+        # 原価の表に製品の材料費が無い製品（P2）だけ、確認に「製品の材料費が未登録」の行が1つ出る
+        v = raw_bom(U="35")
+        v.add_cost(CostRow("P1", {CostHead.MATERIAL: D(500), CostHead.AMORTIZATION: D(50), CostHead.DIRECT: D(200)}))
+        v.add_volume(Volume("P1", D(1000)))
+        self.store.replace_bom(v, ALL)
+        _, _, checks = self.foot_of(["P1", "P2"])
+        self.assertEqual([c for c in checks if c[0] == "製品の材料費が未登録"],
+                         [("製品の材料費が未登録", "P2", "製品の材料費が未登録（ずれを空にし、積上げ＋品番自身の費目で計算）")])
+        _, _, checks = self.foot_of(["P1"])
+        self.assertEqual([c for c in checks if c[0] != "なし"], [])
+
     def test_the_two_column_form_fixes_the_gap_when_the_current_structure_is_corrected(self) -> None:
         # 2列の形: 現行の列の材料費小計は ERP の値、ずれは そこ − 現行の積上げ − 費目 の式。変更後の列のずれは現行の列を見る
         v = raw_bom(U="35")  # 組立品は登録の単価・製品 P2 は ERP の材料費が無い

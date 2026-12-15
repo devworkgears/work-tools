@@ -12,7 +12,7 @@
     品目（製品） 製品の費目を原価の表（ERP）の値のまま（式は無い）
     構成と原価（2列） 同じ中身で、製品ごとに現行と変更後の数量の2列を並べる（現行の列は灰色。下の行も両方を式で出し、差は引き算）
     構成と原価（2列・風船なし） 2列の形から風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形
-    品目（部品） 組立品の中まで含めて、構成に出てくる部品
+    品目（部品） 製品の直下の部品（構成と原価の行の順。指定があれば組立品の中の部品をその後ろに）
     計算条件     出力日時・取り込んだ日時・率・年間台数の出どころ
     確認         見つからない品番・単価の分からない部品・登録の無い費目など
     現行         構成と原価の格子の、出した時の写し（隠したシート）
@@ -57,6 +57,7 @@ TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い�
 RESULTS = ("差", "差（%）", "年間の影響")  # 太字にする行
 ADJUST = "ずれ"  # ERP の材料費 −（積上げ（現行）＋ 品番自身の費目）を出す式。積上げで説明できない分
 NOW_BUILT, ERP_ROW = "積上げ（現行）", "材料費小計（ERP）"  # 1列の形だけに置く、ずれの元の値
+MATERIAL_MISSING = "製品の材料費が未登録（ずれを空にし、積上げ＋品番自身の費目で計算）"  # 原価の表に製品の材料費が無い時の確認の行
 OTHERS, OWN = "材料費（自身以外）", "材料費（自身）"  # 材料費のうち子から来る分と、品番自身の分（原価の表の見出しと同じ語）
 WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
 
@@ -131,6 +132,9 @@ def build(store: StudyStore, codes: Sequence[str], source: str = "", all_parts: 
         if not all_parts:
             direct = {line.child for p in products for line in bom.children(p)}
             items = [row for row in items if row[0] in direct]
+        # 並びは構成と原価（1列の形）の格子で初めて出てきた順。組立品の中の部品は、その後ろに whole_structure の順で
+        seen = {code: at for at, code in enumerate(dict.fromkeys(r[CODE + 1] for r in grid_rows))}
+        items = sorted(items, key=lambda row: seen.get(row[0], len(seen)))
         sheets += _item_sheets(ws, products, items, checks)
     for p in products:
         annual = annual_of(ws, p)
@@ -277,6 +281,8 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, checks: lis
         values["年間の影響"] = Formula(f'=IF(OR({cell["差"]}="",{cell["年間台数"]}=""),"",{cell["差"]}*{cell["年間台数"]})')
         for name, line in lines.items():
             line[at_col[i]] = values[name]
+        if erp is None:
+            checks.append(["製品の材料費が未登録", p, MATERIAL_MISSING])
         for name, why in (("償却費", "償却費が未登録（0 として計算）"), ("直接費", "直接費が未登録（0 として計算）"),
                           ("年間台数", "年間台数が未登録")):
             if values[name] is None:
