@@ -15,6 +15,8 @@ Roll up product cost from a bill of materials and per-part costs; try part swaps
 
 A small version that only writes the cost workbook (`light/`).
 
+- Windows zip: extract `bom-cost-light-win64.zip` (release tag `bom-cost-light-vX.Y.Z`) and double-click `bom-cost-light\start.bat`. Imported data is kept in `bom-cost-light\app\data`.
+
 - `light/cost_sheet.py` runs alone: `python cost_sheet.py --items <file> --lines <file> --costs <file> --volumes <file> --adjustment 10 --indirect 20 --out out.xlsx [--whole] <product codes>` (each file .csv or .xlsx).
 - `light/app.py` opens a browser page to import the four tables, set rates and labels, write the workbook, and export a copy of `cost_sheet.py` with the labels applied. Imported data is kept in `light/data/`. Deleting `light/header_guess.py` turns off the column guessing.
 - Build the zip: `python3 light/build_zip.py --cache <folder with the embeddable Python zip and wheels>` → `light/dist/bom-cost-light-win64.zip`
