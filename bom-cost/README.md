@@ -10,3 +10,11 @@ Roll up product cost from a bill of materials and per-part costs; try part swaps
 - Cost sheet without a study: on the first screen, pick products with the product search behind the cost-sheet button. Or drop a list of product codes (.txt, .csv or .xlsx, first column) onto `bom-cost\excel.bat`. It writes an Excel workbook with the parts, unit costs and the roll-up as formulas, using the BOM imported in the UI. With Python: `python -m bomcost.sheet --db bom-cost.sqlite codes.txt`.
 - Python 3.12: `python -m bomcost.app --db bom-cost.sqlite` in this folder. Reading .xlsx needs openpyxl (`python -m pip install -r requirements.txt`).
 - Build the zip: `python3 build_dist.py --cache <folder with the embeddable Python zip and wheels>` → `dist/bom-cost-win64.zip`
+
+## light
+
+A small version that only writes the cost workbook (`light/`).
+
+- `light/cost_sheet.py` runs alone: `python cost_sheet.py --items <file> --lines <file> --costs <file> --volumes <file> --adjustment 10 --indirect 20 --out out.xlsx [--whole] <product codes>` (each file .csv or .xlsx).
+- `light/app.py` opens a browser page to import the four tables, set rates and labels, write the workbook, and export a copy of `cost_sheet.py` with the labels applied. Imported data is kept in `light/data/`. Deleting `light/header_guess.py` turns off the column guessing.
+- Build the zip: `python3 light/build_zip.py --cache <folder with the embeddable Python zip and wheels>` → `light/dist/bom-cost-light-win64.zip`
