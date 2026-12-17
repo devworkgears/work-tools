@@ -108,7 +108,7 @@ def read_all(items: Path, lines: Path, costs: Path, volumes: Path, names: dict |
             "annual": {r["product"]: num(r["annual"]) for r in read_csv(volumes, names["volumes"])}}
 
 
-# 2. 選択した製品に名称・原価・年間台数を結合する
+# 2. 選択した製品の品番をキーに，品番データの名称，原価データの各費目，年間台数データの年間台数を結合する
 #    キーは製品の品番（左外部結合）。選択した順を保つ。
 
 def product_values(data: dict, codes: list[str]) -> list[dict]:
@@ -120,7 +120,7 @@ def product_values(data: dict, codes: list[str]) -> list[dict]:
     return out
 
 
-# 3. 構成を横持ちの表に整形する
+# 3. 構成データから選択した製品の直下の行を取り出し，横持ちの表に整形する
 #    構成の行のうち、親品番が選択した製品の行だけを使う（WHERE）。
 #    (balloon, branch, child) が同じ行を1行にまとめ、製品ごとの数量を横に並べる（ピボット）。
 #    例: 構成が  親 A・風船 1・子 X・数量 2  と  親 B・風船 1・子 X・数量 3  なら、
@@ -155,7 +155,7 @@ def place_order(key: tuple) -> tuple:
     return (0, order(balloon)), (0,) if not branch else (1, order(branch)), child
 
 
-# 5. 子品番に名称・単価などを結合する
+# 5. 横持ちの表の子品番をキーに，品番データの名称・規格・材料・状態と，原価データの材料費小計（単価）を結合する
 #    キーは child（左外部結合）。原価の material を price にする。
 
 def part_info(data: dict, code: str) -> dict:

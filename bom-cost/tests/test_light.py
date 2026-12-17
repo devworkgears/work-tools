@@ -353,7 +353,7 @@ class Screen(Base):
         self.assertIn('"code": "部品番号"', script)
         self.assertIn('"balloon": "明細あり"', script)
         self.assertIn("# 1. 部品番号・構成", script)
-        self.assertIn("# 5. 子品番に", script)  # 長い語の中の語は替えない
+        self.assertIn("# 5. 横持ちの表の子品番を", script)  # 長い語の中の語は替えない
         self.assertIn('"原価の品番"', script)
         original = Path(cs.__file__).read_text(encoding="utf-8").splitlines()
         changed = [(a, b) for a, b in zip(original, script.splitlines()) if a != b]

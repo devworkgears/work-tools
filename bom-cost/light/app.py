@@ -368,7 +368,7 @@ dialog { width: min(860px, 95vw); } section { border: 1px solid #ccc; padding: 8
 <section>
   <div>製品品番（1行に1つ・左から並べる順）</div>
   <textarea id="codes"></textarea>
-  <label><input type="checkbox" id="whole"> 部品一覧は構成全部（組立品の中まで）</label>
+  <label><input type="checkbox" id="whole"> 部品一覧は構成全部（組立品の中まで）。構成と原価のシートは直下のみ</label>
   <button id="excel">Excel</button>
 </section>
 <section>
