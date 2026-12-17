@@ -54,6 +54,18 @@ class SampleWorkbook(Base):
         book = self.run_samples()
         self.assertEqual(book.sheetnames, list(cs.SHEETS.values()))
 
+    def test_product_without_children_is_left_out_of_grid_sheets(self):
+        book = self.run_samples(codes=("PR1001-001", "ST0050-001"))
+        self.assertEqual(book.sheetnames, list(cs.SHEETS.values()))
+        heads = [c.value or "" for c in book[cs.SHEETS["balloon"]][1]]
+        self.assertTrue(any("PR1001-001" in h for h in heads))
+        self.assertFalse(any("ST0050-001" in h for h in heads))
+        self.assertEqual(self.column(book[cs.SHEETS["products"]], cs.HEAD["code"]), ["PR1001-001", "ST0050-001"])
+
+    def test_only_products_without_children_give_no_grid_sheets(self):
+        book = self.run_samples(codes=("ST0050-001",))
+        self.assertEqual(book.sheetnames, [cs.SHEETS["products"], cs.SHEETS["parts"]])
+
     def test_grid_has_formulas_rules_and_freeze(self):
         book = self.run_samples()
         for title in (cs.SHEETS["balloon"], cs.SHEETS["flat"]):

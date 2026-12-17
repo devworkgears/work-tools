@@ -244,8 +244,9 @@ def pair_columns(sheet, rows: list[dict], products: list[dict], balloon: bool) -
     return {"left": left, "col": col, "mass": mass, "trial": trial, "top": top, "bottom": bottom}
 
 
-# 8. 明細と集計のシートを書く
+# 8. 明細と集計のシートを書く（子部品がない製品は除く）
 #    風船番号あり・なしの両方のシートをこの関数で書く。
+#    構成データで親品番にならない製品は列を出さず、全部そうならこの2シートを作らない（build）。
 
 def grid_sheet(book, title: str, rows: list[dict], products: list[dict], rates: tuple, balloon: bool):
     sheet = book.create_sheet(title)
@@ -345,11 +346,14 @@ def finish(sheet, lay: dict | None = None) -> None:
 
 def build(data: dict, codes: list[str], rates: tuple, whole: bool, out: Path) -> None:
     products = product_values(data, codes)
-    rows = detail(data, codes)
+    parents = {line["parent"] for line in data["lines"]}
+    grid_codes = [c for c in codes if c in parents]
+    grid_products = [p for p in products if p["code"] in parents]
+    rows = detail(data, grid_codes)
     book = openpyxl.Workbook()
     book.remove(book.active)
-    grids = [grid_sheet(book, SHEETS["balloon"], rows, products, rates, balloon=True),
-             grid_sheet(book, SHEETS["flat"], merged(rows), products, rates, balloon=False)]
+    grids = [grid_sheet(book, SHEETS["balloon"], rows, grid_products, rates, balloon=True),
+             grid_sheet(book, SHEETS["flat"], merged(rows), grid_products, rates, balloon=False)] if grid_codes else []
     tables = [table_sheet(book, SHEETS["products"], ["code", "name", "annual", "quoted", *PRODUCT_COSTS], products),
               table_sheet(book, SHEETS["parts"], ["code", "name", "spec", "stuff", "quoted", "material"],
                           [{**r, "material": r["price"]} for r in part_list(data, rows, whole)])]
