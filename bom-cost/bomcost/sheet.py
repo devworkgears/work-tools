@@ -87,24 +87,28 @@ def _column(n: int) -> str:
 
 
 def build(store: StudyStore, codes: Sequence[str], all_parts: bool = False) -> list[Sheet]:
-    """品番の一覧から、出すシートの並び。部品表に無い品番と、子部品の無い品番は出さない（どれも無ければ製品一覧・部品一覧だけ）。
+    """品番の一覧から、出すシートの並び。部品表に無い品番と、子部品の無い品番は構成と原価に出さない（どれも無ければ製品一覧・部品一覧だけ）。
+    製品一覧には選択した品番を全部出す（部品表に無い品番は品番だけの行）。
     部品一覧は製品の直下の部品だけ。all_parts が真なら、組立品の中の部品まで出す。"""
     bom = store.load_bom()
     products: list[str] = []
+    listed: list[str] = []
     if codes and codes[0] not in bom.items and not any(ch.isdigit() for ch in codes[0]):
         codes = codes[1:]  # 数字の無い1つ目は見出し（「品番」など）とみる
     for text in codes:
         try:
             code = known_code(text, bom.items)
         except (ValueError, TypeError):
-            continue
+            code = str(text).strip()
+        if code and code not in listed:
+            listed.append(code)
         if code in bom.items and bom.children(code) and code not in products:
             products.append(code)
     ws = Workspace(number="", version=None, header={}, targets=products, main_product=None, plans=[PlanInfo(PLAN)],
                    changes=[], conditions={}, bom=bom, attributes=store.load_attributes())
     rates = ws.use_rates()
     if not products:
-        return _item_sheets(ws, [], [])
+        return _item_sheets(ws, listed, [])
     grid, grid_rows = _grid(ws, products, rates)
     items = next(rows for name, _, rows in whole_structure(ws, PLAN) if name == "品目")
     if not all_parts:
@@ -113,7 +117,7 @@ def build(store: StudyStore, codes: Sequence[str], all_parts: bool = False) -> l
     # 並びは構成と原価（風船番号あり）の格子で初めて出てきた順。組立品の中の部品は、その後ろに whole_structure の順で
     seen = {code: at for at, code in enumerate(dict.fromkeys(r[CODE + 1] for r in grid_rows))}
     items = sorted(items, key=lambda row: seen.get(row[0], len(seen)))
-    return [grid, _grid(ws, products, rates, balloon=False)[0], *_item_sheets(ws, products, items)]
+    return [grid, _grid(ws, products, rates, balloon=False)[0], *_item_sheets(ws, listed, items)]
 
 
 def _grid(ws: Workspace, products: list[str], rates: settings.Rates, balloon: bool = True) -> tuple[Sheet, list[list[Any]]]:
@@ -246,7 +250,8 @@ def _item_sheets(ws: Workspace, products: list[str], parts: list[list[Any]]) -> 
              ws.bom.cost_value(p, CostHead.MATERIAL),
              *(ws.bom.cost_value(p, h) for h in (CostHead.PROCESSING, CostHead.AMORTIZATION, CostHead.ADJUSTMENT)),
              _amount(ws, p, "material_total"),
-             *(ws.bom.cost_value(p, h) for h in (CostHead.INDIRECT, CostHead.DIRECT, CostHead.MANUFACTURING))] for p in products]
+             *(ws.bom.cost_value(p, h) for h in (CostHead.INDIRECT, CostHead.DIRECT, CostHead.MANUFACTURING))]
+            if p in ws.bom.items else [p] + [None] * (len(PRODUCT_HEAD) - 1) for p in products]
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
     bought = [[code, name, spec or None, ws.attribute(code, "stuff") or None, annual_of(ws, code), ws.attribute(code, "quoted") or None,
                ws.bom.cost_value(code, CostHead.MATERIAL) if code in ws.bom.items else None]

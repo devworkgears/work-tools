@@ -66,23 +66,28 @@ class Build(unittest.TestCase):
         self.store.replace_bom(with_sums(v), ALL)
 
     def sheets(self, codes: list[str]) -> dict:
-        return {name: (head, rows) for name, head, rows, *_ in build(self.store, codes, "codes.txt")}
+        return {name: (head, rows) for name, head, rows, *_ in build(self.store, codes)}
 
     def test_only_the_four_sheets_come_out_and_products_without_parts_are_left_out(self) -> None:
         got = self.sheets(["品番", "P1", "X9", "K", "P2"])
         self.assertEqual(list(got), SHEETS)
-        # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い品番（X9）・子部品の無い品番（K）はどのシートの製品にも出さない
+        # 1つ目の数字の無い値は見出しとみて捨てる。部品表に無い品番（X9）・子部品の無い品番（K）は構成と原価の列に出さない
         for name in (GRID, FLAT):
             head, _ = got[name]
             self.assertEqual([h.split("\n")[0] for h in head[head.index("単価の差") + 1:]], ["現行", "P1", "現行", "P2"], name)
-        self.assertEqual([r[0] for r in got["製品一覧"][1]], ["P1", "P2"])
+        # 製品一覧には選択した品番を全部、選択した順に出す。部品表に無い品番は品番だけの行
+        made = got["製品一覧"][1]
+        self.assertEqual([r[0] for r in made], ["P1", "X9", "K", "P2"])
+        self.assertEqual(made[1][1:], [None] * (len(made[1]) - 1))
+        self.assertIsNotNone(made[2][1])  # 部品表にある K は名称が入る
         head, _ = got[GRID]
         self.assertEqual(head[:11], ["風船", "サブ番号", "品番（現行）", "品番", "名称", "仕様", "材料", "状態", "単価（現行）", "単価", "単価の差"])
 
     def test_with_no_product_that_has_parts_only_the_empty_lists_come_out(self) -> None:
         got = self.sheets(["X9", "K"])
         self.assertEqual(list(got), ["製品一覧", "部品一覧"])
-        self.assertEqual([rows for _, rows in got.values()], [[], []])
+        self.assertEqual([r[0] for r in got["製品一覧"][1]], ["X9", "K"])
+        self.assertEqual(got["部品一覧"][1], [])
 
     def test_missing_costs_and_volumes_are_colored_in_the_grid(self) -> None:
         # 未登録の償却費・年間台数は、変更後の列のセルに色（P1 は登録あり・P2 は無い）
