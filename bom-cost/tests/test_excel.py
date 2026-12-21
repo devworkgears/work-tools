@@ -71,9 +71,9 @@ class Screen(unittest.TestCase):
         for name in [*scripts, "style.css"]:
             self.assertEqual(static_response("/" + name).status, 200, name)
         code = "".join(static_response("/" + name).body.decode("utf-8") for name in scripts)
-        # 起動すると品番検索の画面を描き、右上（上の帯）に取込のボタン、品番を選んで Excel を出すボタンとチェック欄がある
+        # 起動すると品番検索の画面を描き、右上（上の帯）に取込のボタン、品番を選んで Excel 出力のボタン・選択解除・部品一覧（多段）のチェック欄がある
         self.assertIn("searchScreen(document.getElementById(\"screen\"), document.getElementById(\"top\"))", code)
-        for words in ("品番検索", "\"取込\"", "importDialog(", "Excel を出す", "組立品の中の部品も部品一覧に出す", "/api/v2/export/sheet"):
+        for words in ("品番検索", "\"取込\"", "importDialog(", "Excel 出力", "選択解除", "部品一覧（多段）", "/api/v2/export/sheet"):
             self.assertIn(words, code)
         self.assertIn('id="top"', page)
 

@@ -1,4 +1,4 @@
-"""製品品番の一覧から、構成と原価の Excel を1冊出す（画面の［Excel を出す］と、画面を通さない入口）。
+"""製品品番の一覧から、構成と原価の Excel を1冊出す（画面の［Excel 出力］と、画面を通さない入口）。
 
 使い方:
     python -m bomexcel.sheet --db bom-cost.sqlite <品番の一覧> [--out <xlsx>] [--no-open]

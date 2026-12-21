@@ -61,9 +61,9 @@ function searchScreen(main, top) {
         el("button", { class: "btn", style: "align-self:flex-end", onclick: search }, "検索")),
       el("div", { class: "row", style: "margin:8px 0" },
         el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = true; }) }, "全選択"),
-        el("label", { style: "align-self:center" }, deep, "組立品の中の部品も部品一覧に出す"),
-        el("span", { class: "sp" }),
-        el("button", { class: "btn pri", onclick: output }, "Excel を出す")),
+        el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = false; }) }, "選択解除"),
+        el("label", { style: "align-self:center", title: "チェックを入れると、組立品の中の部品まで部品一覧に出す" }, deep, "部品一覧（多段）"),
+        el("button", { class: "btn pri", onclick: output }, "Excel 出力")),
       list)));
   for (const input of [code, name, model]) input.addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
   imported();
