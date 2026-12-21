@@ -38,6 +38,17 @@ function searchScreen(main, top) {
       fail(e);
     }
   };
+  // 貼り付けた品番（Excel の列のコピーなど。改行・タブ・カンマ・空白で区切る）を、全件を出し直した一覧でチェックする
+  const pasted = el("textarea", { class: "in", rows: 3, style: "width:220px", placeholder: "品番を貼り付け" });
+  const checkPasted = async () => {
+    const want = [...new Set(pasted.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+    if (!want.length) return alert("品番を貼り付けてください");
+    code.value = name.value = model.value = spec.value = "";
+    await search();
+    const missing = want.filter((c) => !checks.has(c));
+    want.forEach((c) => { if (checks.has(c)) checks.get(c).checked = true; });
+    if (missing.length) alert(`一覧に無い品番（部品表に無いか、製品でない）:\n${missing.join("\n")}`);
+  };
   const output = () => {
     const codes = found.filter((p) => checks.get(p.code)?.checked).map((p) => p.code);
     if (!codes.length) return alert("品番にチェックを入れてください");
@@ -58,7 +69,10 @@ function searchScreen(main, top) {
     el("div", { class: "b" },
       el("div", { class: "row" }, el("label", { class: "f" }, "品番", code), el("label", { class: "f" }, "名称", name),
         el("label", { class: "f" }, "系列", model), el("label", { class: "f" }, "タイプ", spec),
-        el("button", { class: "btn", style: "align-self:flex-end", onclick: search }, "検索")),
+        el("button", { class: "btn", style: "align-self:flex-end", onclick: search }, "検索"),
+        el("span", { class: "sp" }),
+        el("label", { class: "f" }, "貼り付け", pasted),
+        el("button", { class: "btn", style: "align-self:flex-end", onclick: () => checkPasted().catch(fail) }, "貼り付けた品番にチェック")),
       el("div", { class: "row", style: "margin:8px 0" },
         el("button", { class: "btn", onclick: () => checks.forEach((b) => { b.checked = true; }) }, "全選択"),
         el("label", { style: "align-self:center" }, deep, "組立品の中の部品も部品一覧に出す"),
