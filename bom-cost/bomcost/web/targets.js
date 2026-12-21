@@ -30,7 +30,7 @@ async function targetsScreen(main, cur) {
   });
   const body = el("div");
   const model = {
-    head: () => [{ text: allMarked() ? "☑" : "☐", cls: "c", title: "全部の行に印", action: ro ? null : markAll },
+    head: () => [{ text: allMarked() ? "☑" : "☐", cls: "c", title: "全部の行にチェック", action: ro ? null : markAll },
       "", sort.head("品番", (code) => code), sort.head("名称", (code) => value(code, "name")),
       ...[["系列", "model"], ["タイプ", "product_spec"], ["図面", "drawing"]].map(([t, k]) => sort.head(t, (code) => value(code, k))),
       ...[["年間台数", "annual"], ["材料費", "material"], ["製造原価", "manufacturing"]].map(([t, k]) => ({ ...sort.head(t, (code) => value(code, k), true), cls: "r" }))],
@@ -100,7 +100,7 @@ async function targetsScreen(main, cur) {
       class: "btn", disabled: ro, onclick: () => {
         if (Grid.active) Grid.active.commit();
         const n = marks.size;
-        if (!n) return alert("消す行の左端に印を付けてください");
+        if (!n) return alert("消す行の左端にチェックを入れてください");
         // 新規作成の間は S.draft と同じ配列なので、入れ替えずに中身を詰める
         rows.splice(0, rows.length, ...rows.filter((_, r) => !marks.has(r)));
         marks.clear();

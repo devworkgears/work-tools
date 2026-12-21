@@ -676,7 +676,7 @@ async function rewriteScreen(main, cur, key = 8) {
           // 置き換える組立品と、その中の部品が両方当たっていると、先に組立品が替わって中が見つからなくなるので、何も入れずに断る
           const swapped = new Set(picked.map((g) => g.part));
           const clash = inner.find((x) => x.path.some((c) => swapped.has(c)));
-          if (clash) return alert(`組立品 ${clash.path.find((c) => swapped.has(c))} と、その中の部品が両方当たっています。どちらかの印を外してください`);
+          if (clash) return alert(`組立品 ${clash.path.find((c) => swapped.has(c))} と、その中の部品が両方当たっています。どちらかのチェックを外してください`);
           // 組立品の中を替えると上の組立品に新しい品番が要るので、何も入れる前に聞く（やめたら何も入れない）。
           // 中の分が断られないことを書かずに確かめてから、直下を先、中を後に入れる（直下だけが残らないように）
           const fresh = inner.length ? (await api("POST", "/api/v2/structure/needs", { number: S.number, plan: PLAN }, { rows: inner })).needs.filter((n) => n.fresh) : [];

@@ -37,7 +37,7 @@ async function tempScreen(main, cur) {
   const body = el("div");
   const model = {
     head: () => [
-      { text: rows.length && rows.every((r) => r.mark) ? "☑" : "☐", cls: "c", title: "全部の行に印", action: ro ? null : markAll },
+      { text: rows.length && rows.every((r) => r.mark) ? "☑" : "☐", cls: "c", title: "全部の行にチェック", action: ro ? null : markAll },
       "", sort.head("品番", (r) => r.code), sort.head("名称", (r) => r.name), sort.head("仕様", (r) => r.specification),
       { ...sort.head("材料費", (r) => (r.material !== "" ? r.material : r.derived), true), cls: "r" }, sort.head("元品番", (r) => r.base), "",
     ],
@@ -95,7 +95,7 @@ async function tempScreen(main, cur) {
   del.addEventListener("click", () => {
     if (Grid.active) Grid.active.commit();
     const n = rows.filter((r) => r.mark).length;
-    if (!n) return alert("消す行の左端に印を付けてください");
+    if (!n) return alert("消す行の左端にチェックを入れてください");
     rows = rows.filter((r) => !r.mark);
     saver.schedule();
     grid.render();

@@ -13,7 +13,7 @@ function sheetButton() {
   const deep = el("input", { type: "checkbox" });
   const pick = (codes) => {
     if (!codes.length) {
-      alert("品番に印を付けてください");
+      alert("品番にチェックを入れてください");
       return false;
     }
     const t = new Date();
