@@ -104,7 +104,9 @@ class Server(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = Path(tmp.name) / "bom-cost.sqlite"
-        p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "bomexcel.app", "--db", str(db), "--port", "0", "--no-browser"],
+        # 埋め込み版の Python（._pth あり）は今のフォルダを読み込む先に足さないので、excel/ を自分で足してから起動する
+        start = f"import runpy, sys; sys.path.insert(0, {str(EXCEL)!r}); runpy.run_module('bomexcel.app', run_name='__main__')"
+        p = subprocess.Popen([sys.executable, "-X", "utf8", "-c", start, "--db", str(db), "--port", "0", "--no-browser"],
                              cwd=EXCEL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait)
