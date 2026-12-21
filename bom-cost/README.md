@@ -20,3 +20,11 @@ A small version that only writes the cost workbook (`light/`).
 - `light/cost_sheet.py` runs alone: `python cost_sheet.py --items <file> --lines <file> --costs <file> --volumes <file> --adjustment 10 --indirect 20 --out out.xlsx [--whole] <product codes>` (each file .csv or .xlsx).
 - `light/app.py` opens a browser page to import the four tables, set rates and labels, write the workbook, and export a copy of `cost_sheet.py` with the labels applied. Imported data is kept in `light/data/`. Deleting `light/header_guess.py` turns off the column guessing.
 - Build the zip: `python3 light/build_zip.py --cache <folder with the embeddable Python zip and wheels>` → `light/dist/bom-cost-light-win64.zip`
+
+## excel
+
+A version that only opens the product search, writes the same cost workbook, and keeps the import dialog and the settings page (`excel/`).
+
+- Windows zip: extract `bom-cost-excel-win64.zip` (release tag `bom-cost-excel-vX.Y.Z`) and double-click `bom-cost-excel\start.bat`. Data is stored in `bom-cost-excel\data\bom-cost.sqlite`.
+- Python 3.12: `python -m bomexcel.app --db bom-cost.sqlite` in `excel/`.
+- Build the zip: `python3 excel/make_zip.py --cache <folder with the embeddable Python zip and wheels>` → `excel/dist/bom-cost-excel-win64.zip`
