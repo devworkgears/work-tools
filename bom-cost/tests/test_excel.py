@@ -215,8 +215,20 @@ class Flow(unittest.TestCase):
         self.assertEqual(openpyxl.load_workbook(out).sheetnames, SHEETS)
 
 
+def renamed(value):
+    """本体の Excel の中の「単価」を「材料費」に替えた物（この版の呼び方）。"""
+    if isinstance(value, str):
+        return value.replace("単価", "材料費")
+    if isinstance(value, dict):
+        return {renamed(k): renamed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(renamed(v) for v in value)
+    return value
+
+
 class SameAsFullVersion(unittest.TestCase):
-    """出す Excel は本体の［品番から Excel］と同じ（値・色・メモ・書式・条件付き書式・固定）。"""
+    """出す Excel は本体の［品番から Excel］と同じ（値・色・メモ・書式・条件付き書式・固定）。
+    違いは、この版が列名とメモの「単価」を「材料費」と呼ぶ所だけ。"""
 
     def export(self, api, data: dict) -> dict:
         r = api.handle("POST", "/api/v2/export/sheet", "", body(data))
@@ -242,7 +254,7 @@ class SameAsFullVersion(unittest.TestCase):
         for data in ({"products": products}, {"products": products, "all_parts": True},
                      {"products": ["品番", "PR1001-001", "NOPE-1"]}, {"products": ["NOPE-1"]}):
             with self.subTest(data=data):
-                self.assertEqual(self.export(mine, data), self.export(full, data))
+                self.assertEqual(self.export(mine, data), renamed(self.export(full, data)))
 
 
 class Zip(unittest.TestCase):

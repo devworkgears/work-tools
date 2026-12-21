@@ -5,9 +5,9 @@
 
 品番の一覧は、1行に1品番のテキスト（.txt）か、1列目に品番を並べた .csv・.xlsx（1行目が見出しでもよい）。
 部品表は画面の取り込みで入れた物を読むだけ。部品表に無い品番と、子部品の無い品番は出さない。出す Excel のシート:
-    構成と原価（風船番号あり） 格子の形（風船・品番（現行）・品番・名称…・単価・製品ごとの数量）。製品ごとに現行と変更後の数量の
-                 2列を並べる（現行の列は灰色）。品番・単価・数量を打ち替えると色が付く。
-                 下の材料費小計は、単価 × 数量の縦の合計（積上げ）＋ 品番自身の費目 ＋ ずれ（ERP の材料費 − 積上げ − 費目の式）。
+    構成と原価（風船番号あり） 格子の形（風船・品番（現行）・品番・名称…・材料費・製品ごとの数量）。製品ごとに現行と変更後の数量の
+                 2列を並べる（現行の列は灰色）。品番・材料費・数量を打ち替えると色が付く。
+                 下の材料費小計は、材料費 × 数量の縦の合計（積上げ）＋ 品番自身の費目 ＋ ずれ（ERP の材料費 − 積上げ − 費目の式）。
                  そこから製造原価・現行との差（と %）・年間の影響までを、現行と変更後の両方の列に式で出す
     構成と原価（風船番号なし） 風船・サブ番号を除き、同じ品番を1行にまとめて数量を足した形
     製品一覧     製品の費目を原価の表（ERP）の値のまま（式は無い）
@@ -34,7 +34,7 @@ from .bomstore import COST_TEXTS, SELF_HEADS, BomStore, Prices, Workspace, annua
 
 PERCENT = "0.0%"
 # 構成と原価のシートで、左の列（風船〜状態）の後ろに足す列
-PRICE_COLUMNS = ["単価（現行）", "単価", "単価の差"]
+PRICE_COLUMNS = ["材料費（現行）", "材料費", "材料費の差"]
 OLD_QUOTE_DAYS = 365  # 品目の最終見積日がこれより前なら色を付ける
 OLD_FILL = "FCE4D6"  # 古い見積の色
 CODE = 2  # 格子の品番の列（0 から）。その左に品番（現行）の列を足す
@@ -50,7 +50,7 @@ TOTALS = ("材料費小計", "材料費合計", "製造原価")  # 上に太い�
 RESULTS = ("差", "差（%）", "年間の影響")  # 太字にする行
 ADJUST = "ずれ"  # ERP の材料費 −（現行の積上げ ＋ 品番自身の費目）を出す式。積上げで説明できない分
 OTHERS, OWN = "材料費（自身以外）", "材料費（自身）"  # 材料費のうち子から来る分と、品番自身の分（原価の表の見出しと同じ語）
-WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜単価の差の列の幅
+WIDTHS = [6, 8, 14, 14, 26, 18, 12, 7, 11, 11, 11]  # 風船〜材料費の差の列の幅
 
 
 def read_codes(path: Path) -> list[str]:
@@ -136,7 +136,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, balloon: bo
     at_col = [first + i * 2 + 1 for i in range(len(products))]  # 製品ごとの、打つ列（変更後。左隣が現行の列。0 から）
     total = first + len(products) * 2  # 列の数
     code_now_col, code_col = _column(code + 1), _column(code + 2)  # 品番（現行）・品番の列の名前
-    price_col, now_col = _column(left + 2), _column(left + 1)  # 単価・単価（現行）の列の名前
+    price_col, now_col = _column(left + 2), _column(left + 1)  # 材料費・材料費（現行）の列の名前
     top, bottom = 2, len(grid) + 1  # 格子の行（Excel の行番号）
     rows: list[list[Any]] = []
     marks: dict[tuple[int, int], tuple[str, str | None]] = {}
@@ -151,16 +151,16 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, balloon: bo
         for col, mark in g.marks.items():
             marks[(at, col if col < code else col + 1 if col < grid_left else at_col[col - grid_left])] = mark
         if price is None or price.value is None:
-            note = "単価が分からない（0 として足す）"
+            note = "材料費が分からない（0 として足す）"
             for col in (left, left + 1):
                 marks[(at, col)] = (BAD_FILL, note)
-    # 品番・単価・数量を打ち替えると、そのセルに色が付く（Excel の条件付き書式）
+    # 品番・材料費・数量を打ち替えると、そのセルに色が付く（Excel の条件付き書式）
     rules = [(f"{code_col}{top}:{code_col}{bottom}", f'AND(${code_now_col}{top}<>"",${code_col}{top}<>${code_now_col}{top})', OWN_FILL),
              (f"{price_col}{top}:{price_col}{bottom}", f'AND(${now_col}{top}<>"",${price_col}{top}<>${now_col}{top})', OWN_FILL)]
     for c in at_col:
         new, old = _column(c + 1), _column(c)
         rules.append((f"{new}{top}:{new}{bottom}", f"{new}{top}<>{old}{top}", OWN_FILL))
-    # 下の行: 1行あけて、名称の列に費目の名前、単価の列に率、製品の列に値か式
+    # 下の行: 1行あけて、名称の列に費目の名前、材料費の列に率、製品の列に値か式
     foot = len(rows) + 1  # 見出しを除いた行の位置（0 から）で、1行あけた次
     # 現行の列の材料費小計は ERP の値で、ずれ ＝ 材料費小計 − 積上げ − 品番自身の費目 を式で出す（費目や現行の構成を
     # 打ち直すと、ずれも計算し直される）。変更後の材料費小計は 積上げ ＋ 品番自身の費目 ＋ ずれ で、打ち替えた分だけ動く。
@@ -179,7 +179,7 @@ def _grid(ws: Workspace, products: list[str], rates: settings.Rates, balloon: bo
     lines["間接費"][left], lines["間接費"][left + 1] = "率", rates.indirect
     formats = {(foot + labels.index(n), left + 1): PERCENT for n in ("諸経費", "間接費")}
     def costs(c: str, price: str, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-        """1つの列（c）の積上げから製造原価まで。price は単価の列、given は原価の表から来る行の値か式。"""
+        """1つの列（c）の積上げから製造原価まで。price は材料費の列、given は原価の表から来る行の値か式。"""
         cell = {name: f"{c}{at_row[name]}" for name in labels}
         return {
             "積上げ": Formula(f"=SUMPRODUCT(${price}${top}:${price}${bottom},{c}{top}:{c}{bottom})"),
