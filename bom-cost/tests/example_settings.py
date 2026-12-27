@@ -8,3 +8,4 @@ from bomcost import settings
 EXAMPLE = settings.Settings(adjustment_percent=Decimal(10), indirect_percent=Decimal(20), code_total=9, code_base=6,
                             code_branch=2, product_kind="S", part_kind="T", mold_years=Decimal(5))
 settings.use(EXAMPLE)
+import like_windows  # noqa: E402,F401
