@@ -289,7 +289,7 @@ async function importDialog(after) {
     sheetLabel.hidden = !data.sheets.length;
     setOptions(sheet, data.sheets.map((s) => [s, s]), data.sheet);
     // 保存した対応づけが無い時は、見出しの当たりがいちばん強い表を仮に選ぶ
-    setOptions(kind, data.tables.map((t) => [t.id, `${t.label}${t.saved ? "（保存した対応づけあり）" : ""}`]),
+    setOptions(kind, data.tables.map((t) => [t.id, label(`${t.label}${t.saved ? "（保存した対応づけあり）" : ""}`)]),
       data.suggested || data.tables[0].id);
     drawMapping();
   };
@@ -371,7 +371,7 @@ async function importDialog(after) {
     checkButton,
     el("button", { class: "btn", onclick: () => d.close() }, "閉じる"),
   ]);
-  setOptions(kind, Object.entries(TABLE_LABELS), "item");
+  setOptions(kind, Object.entries(TABLE_LABELS).map(([k, v]) => [k, label(v)]), "item");
   drawPending();
   if (status.counts) showNow(status.counts);
 }

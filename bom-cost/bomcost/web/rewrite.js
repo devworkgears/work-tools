@@ -297,9 +297,9 @@ async function rewriteScreen(main, cur, key = 8) {
       }
       const unit = me.child ? "組立品" : "製品";
       const text = [...found].map(([code, counts]) => (code === null ? `現行には無い（${[...counts.values()].reduce((a, b) => a + b, 0)} ${unit}）`
-        : `${code} ${me.name(code)}　数量 ${[...counts].map(([n, k]) => `${n}（${k} ${unit}）`).join("・")}`)).join("　／　");
+        : `${code} ${me.name(code)}　${label("数量")} ${[...counts].map(([n, k]) => `${n}（${k} ${unit}）`).join("・")}`)).join("　／　");
       const spent = priced && row && !row.draft ? moneyText(row) : "";
-      fill(nowLine, el("b", {}, "選択行の現行　"), text ? `風船 ${balloonText(row.balloon)}${branchText(row.balloon) ? `　サブ番号 ${branchText(row.balloon)}` : ""}　${text}` : "",
+      fill(nowLine, el("b", {}, "選択行の現行　"), text ? `${label("風船")} ${balloonText(row.balloon)}${branchText(row.balloon) ? `　${label("サブ番号")} ${branchText(row.balloon)}` : ""}　${text}` : "",
         spent ? el("span", { class: "spent" }, spent) : null);
       rowBack.disabled = ro || !cells.some(movedSlot);
       allBack.disabled = ro || !moved;
