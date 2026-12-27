@@ -778,8 +778,8 @@ class StudyApiFlow(unittest.TestCase):
         self.assertEqual((released["version"], released["versions"]), (1, [1]))
         self.assertEqual([r["version"] for r in released["releases"]], [1])
         self.assertRegex(released["releases"][0]["taken_at"], r"^\d{4}-\d{2}-\d{2}")
-        self.assertEqual(self.ok("GET", "/api/v2/calc", q + "&version=1&head=material"), {
-            **result, "computed_at": self.ok("GET", "/api/v2/calc", q + "&version=1&head=material")["computed_at"]})
+        fixed = self.ok("GET", "/api/v2/calc", q + "&version=1&head=material")
+        self.assertEqual({**fixed, "computed_at": None}, {**result, "computed_at": None})
         excel = self.api.handle("GET", "/api/v2/export/study", q)
         self.assertEqual(excel.status, 200)
         book = load_openpyxl().load_workbook(io.BytesIO(excel.body))
