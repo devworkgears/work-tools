@@ -2,4 +2,3 @@ __pycache__/
 vendor/
 dist/
 settings.json
-light/data/

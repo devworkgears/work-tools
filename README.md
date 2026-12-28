@@ -8,7 +8,7 @@ All data here is public or dummy data.
 
 | Folder | What it does | Language |
 |---|---|---|
-| [bom-cost](bom-cost/) | Bill-of-materials cost roll-up | Python |
+| [bom-cost](bom-cost/) | Bill-of-materials cost workbook (Excel) | Python |
 
 ## License
 

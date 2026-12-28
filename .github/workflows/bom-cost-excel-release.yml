@@ -1,7 +1,6 @@
 name: bom-cost-excel-release
 
 # Push a tag bom-cost-excel-vX.Y.Z (on a commit already on main) to publish bom-cost-excel-win64.zip as a release.
-# The release is not marked latest, so the latest link of bom-cost-win64.zip keeps working.
 on:
   push:
     tags: ['bom-cost-excel-v*']
@@ -76,7 +75,7 @@ jobs:
         working-directory: src/bom-cost
         run: |
           set +e
-          ../../testpy/python.exe -X utf8 -m unittest discover -s tests -p test_excel.py > ../../test.log 2>&1
+          ../../testpy/python.exe -X utf8 -m unittest discover -s tests > ../../test.log 2>&1
           code=$?
           set -e
           cat ../../test.log
@@ -158,9 +157,9 @@ jobs:
             "Commit: $COMMIT" \
             "SHA-256 of bom-cost-excel-win64.zip: $ZIP_SHA256" \
             > notes.md
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false --title "$TAG" --notes-file notes.md \
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft --title "$TAG" --notes-file notes.md \
             dist/bom-cost-excel-win64.zip
-          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
 
       # Only the newest bom-cost-excel release stays. Nothing is deleted unless this tag is the highest one.
       - name: Delete older releases and tags

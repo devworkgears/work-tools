@@ -4,8 +4,10 @@
     python3 excel/make_zip.py --cache <材料のフォルダ> [--out excel/dist]
         [--version <版>] [--commit <sha>] [--materials-sha256 materials.sha256]
 
-材料（embeddable 版の Python・openpyxl と et_xmlfile の wheel）と、その確かめ・._pth の足し方・ソースのコメントの除き方は
-本体（build_dist.py・strip_comments.py）と同じ物を使う。
+材料のフォルダに置くもの（ネットには出ない）:
+    python-3.12.*-embed-amd64.zip（python.org の embeddable 版）
+    openpyxl-*.whl・et_xmlfile-*.whl（PyPI の wheel）
+    --materials-sha256 を渡すと、使う材料がそのファイルの全桁の sha256 と合うかを確かめてから作る
 
 zip の中:
     bom-cost-excel/start.bat     品番検索の画面を開く。--version を渡すとウィンドウの title に版を出す
@@ -19,6 +21,8 @@ zip の中:
 """
 
 import argparse
+import hashlib
+import re
 import sys
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -27,7 +31,6 @@ HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
 
-import build_dist as base  # noqa: E402
 from strip_comments import strip  # noqa: E402
 
 APP_DIR = HERE / "bomexcel"
@@ -35,6 +38,16 @@ TOP = "bom-cost-excel"
 ZIP_NAME = "bom-cost-excel-win64.zip"
 LAUNCHER_NAME = "start.bat"
 SHEET_LAUNCHER_NAME = "excel.bat"
+EMBED_PATTERN = "python-*-embed-amd64.zip"
+WHEEL_PATTERNS = {"openpyxl": "openpyxl-*.whl", "et_xmlfile": "et_xmlfile-*.whl"}
+PTH_EXTRA = ("..\\app", "..\\lib")
+LICENSE_PREFIXES = ("LICEN", "COPYING", "AUTHORS", "NOTICE")
+SKIP_DIRS = {"__pycache__"}
+SKIP_SUFFIXES = {".pyc", ".pyo"}
+# 版は start.bat の title にそのまま入るので、cmd.exe の特殊文字（& | < > ^ % 等）を通さない
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{7,64}$")
+SHA256_LINE = re.compile(r"^([0-9a-f]{64}) [ *]?(\S+)$")
 
 
 def launcher(version: str | None = None) -> str:
@@ -71,17 +84,82 @@ def sheet_launcher() -> str:
     ])
 
 
+def version_text(version: str, commit: str | None = None) -> str:
+    lines = [version] + ([commit] if commit else [])
+    return "\r\n".join(lines) + "\r\n"
+
+
+def read_sums(path: Path) -> dict[str, str]:
+    """sha256sum 形式（<64桁>  <名前>）のファイルを {名前: sha256} にする。形の崩れ・重複は止める。"""
+    sums: dict[str, str] = {}
+    for n, line in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
+        if not line.strip():
+            continue
+        m = SHA256_LINE.match(line)
+        if not m or m.group(2) in sums:
+            raise ValueError(f"{path.name} の {n} 行目が読めない")
+        sums[m.group(2)] = m.group(1)
+    return sums
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_materials(files: list[Path], sums_path: Path) -> None:
+    """使う材料がちょうど sums_path の一覧どおりで、全桁の sha256 が合うことを確かめる。"""
+    sums = read_sums(sums_path)
+    names = sorted(p.name for p in files)
+    if names != sorted(sums):
+        raise ValueError(f"材料が {sums_path.name} の一覧と違う: {names} / {sorted(sums)}")
+    for path in files:
+        if sha256_of(path) != sums[path.name]:
+            raise ValueError(f"{path.name} の sha256 が {sums_path.name} と合わない")
+
+
+def find_one(cache: Path, pattern: str) -> Path:
+    """cache の直下で pattern に当たるファイルがちょうど1つであることを確かめて返す。"""
+    found = sorted(p for p in cache.glob(pattern) if p.is_file())
+    if len(found) != 1:
+        raise FileNotFoundError(f"{cache} に {pattern} がちょうど1つ必要（{len(found)} 個）")
+    return found[0]
+
+
+def pth_text(original: str) -> str:
+    """元の ._pth のパスの行の後ろにアプリとライブラリの場所を足す（コメントの行・import site の扱いはそのまま）。"""
+    lines = original.splitlines()
+    last_path = max((i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#")), default=-1)
+    extra = [p for p in PTH_EXTRA if p not in lines]
+    lines[last_path + 1:last_path + 1] = extra
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _safe_member(name: str) -> PurePosixPath:
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or ":" in name:
+        raise ValueError(f"zip の中の名前が不正: {name}")
+    return path
+
+
+def _is_license(path: PurePosixPath) -> bool:
+    return path.name.upper().startswith(LICENSE_PREFIXES) or "licenses" in path.parts[1:-1]
+
+
 def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | None = None,
           commit: str | None = None, materials_sha256: Path | None = None) -> Path:
     """zip を out_dir に作ってそのパスを返す。同じ名前の zip は置き換える。アプリのソースはコメントを落として入れる。"""
-    if version is not None and not base.VERSION_RE.match(version):
+    if version is not None and not VERSION_RE.match(version):
         raise ValueError(f"版の形が不正: {version!r}")
-    if commit is not None and (version is None or not base.COMMIT_RE.match(commit)):
+    if commit is not None and (version is None or not COMMIT_RE.match(commit)):
         raise ValueError(f"commit は --version と一緒に、16進の sha で渡す: {commit!r}")
-    embed = base.find_one(cache, base.EMBED_PATTERN)
-    wheels = {name: base.find_one(cache, pattern) for name, pattern in base.WHEEL_PATTERNS.items()}
+    embed = find_one(cache, EMBED_PATTERN)
+    wheels = {name: find_one(cache, pattern) for name, pattern in WHEEL_PATTERNS.items()}
     if materials_sha256 is not None:
-        base.verify_materials([embed, *wheels.values()], materials_sha256)
+        verify_materials([embed, *wheels.values()], materials_sha256)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / ZIP_NAME
     partial = target.with_suffix(".zip.part")
@@ -90,7 +168,7 @@ def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | No
         out.writestr(str(top / LAUNCHER_NAME), launcher(version).encode("ascii"))
         out.writestr(str(top / SHEET_LAUNCHER_NAME), sheet_launcher().encode("ascii"))
         if version is not None:
-            out.writestr(str(top / "VERSION.txt"), base.version_text(version, commit).encode("ascii"))
+            out.writestr(str(top / "VERSION.txt"), version_text(version, commit).encode("ascii"))
 
         with zipfile.ZipFile(embed) as z:
             pths = [n for n in z.namelist() if n.endswith("._pth")]
@@ -101,10 +179,10 @@ def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | No
             for info in z.infolist():
                 if info.is_dir():
                     continue
-                member = base._safe_member(info.filename)
+                member = _safe_member(info.filename)
                 data = z.read(info)
                 if info.filename == pths[0]:
-                    data = base.pth_text(data.decode("utf-8")).encode("utf-8")
+                    data = pth_text(data.decode("utf-8")).encode("utf-8")
                 out.writestr(str(top / "python" / member), data)
             out.writestr(str(top / "licenses" / "python" / "LICENSE.txt"), z.read("LICENSE.txt"))
 
@@ -114,10 +192,10 @@ def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | No
                 for info in z.infolist():
                     if info.is_dir():
                         continue
-                    member = base._safe_member(info.filename)
+                    member = _safe_member(info.filename)
                     data = z.read(info)
                     out.writestr(str(top / "lib" / member), data)
-                    if member.parts[0].endswith(".dist-info") and base._is_license(member):
+                    if member.parts[0].endswith(".dist-info") and _is_license(member):
                         out.writestr(str(top / "licenses" / name / member.name), data)
                         licenses += 1
             if not licenses:
@@ -125,7 +203,7 @@ def build(cache: Path, out_dir: Path, app_dir: Path = APP_DIR, version: str | No
 
         for path in sorted(app_dir.rglob("*")):
             rel = path.relative_to(app_dir)
-            if not path.is_file() or base.SKIP_DIRS.intersection(rel.parts) or path.suffix in base.SKIP_SUFFIXES:
+            if not path.is_file() or SKIP_DIRS.intersection(rel.parts) or path.suffix in SKIP_SUFFIXES:
                 continue
             out.writestr(str(top / "app" / app_dir.name / PurePosixPath(*rel.parts)), strip(path.name, path.read_bytes()))
     partial.replace(target)

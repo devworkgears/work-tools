@@ -1,5 +1,5 @@
-"""excel/（品番から Excel の版）の使う側が頼りにする動き: 最初の画面・見本の取り込み・品番検索・4枚の Excel（本体と同じ中身）・
-設定の保存・消した機能の API が無い・配る zip。データは見本（samples_v2）と架空の物。"""
+"""excel/（品番から Excel の版）の使う側が頼りにする動き: 最初の画面・見本の取り込み・品番検索・4枚の Excel・
+設定の保存・配る zip。データは見本（samples_v2）と架空の物。"""
 
 import base64
 import contextlib
@@ -23,13 +23,13 @@ if str(EXCEL) not in sys.path:
 
 import openpyxl  # noqa: E402
 
+import like_windows  # noqa: E402,F401
 import make_zip  # noqa: E402
 from bomexcel import settings  # noqa: E402
 from bomexcel.api import Api  # noqa: E402
 from bomexcel.app import HOST, running_port, static_response  # noqa: E402
 from bomexcel.sheet import main as sheet_main  # noqa: E402
 from bomexcel.store import Store  # noqa: E402
-from test_build_dist import make_app, make_cache  # noqa: E402
 
 SAMPLES = ROOT / "samples_v2"
 SHEETS = ["構成と原価（風船番号あり）", "構成と原価（風船番号なし）", "製品一覧", "部品一覧"]
@@ -45,19 +45,6 @@ def use_rates(case: unittest.TestCase) -> None:
 
 def body(data: dict) -> bytes:
     return json.dumps(data, ensure_ascii=False).encode("utf-8")
-
-
-def sheets_of(data: bytes) -> dict:
-    """シートごとの値・塗り・メモ・数の書式・条件付き書式・固定のセル（比べるための形）。"""
-    book = openpyxl.load_workbook(io.BytesIO(data))
-    out = {}
-    for ws in book:
-        cells = [(c.coordinate, c.value, c.fill.fgColor.rgb, c.number_format, c.font.b, c.comment.text if c.comment else None)
-                 for row in ws.iter_rows() for c in row]
-        rules = sorted((str(area.sqref), r.formula[0], r.dxf.fill.fgColor.rgb if r.dxf and r.dxf.fill else None)
-                       for area in ws.conditional_formatting for r in area.rules)
-        out[ws.title] = (cells, rules, ws.freeze_panes)
-    return out
 
 
 class Screen(unittest.TestCase):
@@ -83,14 +70,6 @@ class Screen(unittest.TestCase):
         self.assertEqual(page.status, 200)
         self.assertIn("/style.css", page.body.decode("utf-8"))
         self.assertEqual(static_response("/settings/settings.js").status, 200)
-
-    def test_screens_of_the_full_version_are_gone(self) -> None:
-        for name in ("/hub.js", "/targets.js", "/rewrite.js", "/result.js", "/temp.js", "/own.js", "/changes.js", "/structure.js",
-                     "/grid.js", "/v2.js", "/v2.css"):
-            self.assertEqual(static_response(name).status, 404, name)
-        web = EXCEL / "bomexcel" / "web"
-        names = {p.name for p in web.glob("*.*")}
-        self.assertEqual(names, {"index.html", "style.css", "common.js", "import.js", "search.js", "boot.js"})
 
     def test_no_external_resources(self) -> None:
         for path in (EXCEL / "bomexcel" / "web").rglob("*.*"):
@@ -180,29 +159,15 @@ class Flow(unittest.TestCase):
         got = self.call("GET", "/api/settings").json()
         words = [w for g in got["words"] for w in g["words"]]
         self.assertIn("品番検索", words)
-        for gone in ("構成変更", "検討番号", "版確定"):
-            self.assertNotIn(gone, words)
         self.import_samples()
         new = {"adjustment_percent": "12", "indirect_percent": "20", "labels": {"品番検索": "製品を探す"}}
         r = self.call("PUT", "/api/settings", {"settings": new})
         self.assertEqual(r.status, 200, r.body)
         saved = json.loads((self.dir / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["adjustment_percent"], saved["labels"]), ("12", {"品番検索": "製品を探す"}))
-        self.assertTrue(r.json()["bom_dropped"])  # 設定を変えたら、取り込んだ部品表は消える（本体と同じ）
+        self.assertTrue(r.json()["bom_dropped"])  # 設定を変えたら、取り込んだ部品表は消える
         self.assertEqual(self.call("GET", "/api/v2/labels").json()["labels"], {"品番検索": "製品を探す"})
         self.assertEqual(self.call("PUT", "/api/settings", {"settings": {"adjustment_percent": "x"}}).status, 400)
-
-    def test_apis_of_removed_features_are_absent(self) -> None:
-        for method, path in (("GET", "/api/v2/studies"), ("POST", "/api/v2/studies"), ("GET", "/api/v2/study"),
-                             ("GET", "/api/v2/targets"), ("GET", "/api/v2/structure"), ("GET", "/api/v2/changes"),
-                             ("GET", "/api/v2/own"), ("GET", "/api/v2/temp-items"), ("GET", "/api/v2/conditions"),
-                             ("GET", "/api/v2/calc"), ("POST", "/api/v2/release"), ("POST", "/api/v2/lookup"),
-                             ("GET", "/api/v2/where-used"), ("GET", "/api/v2/export/study"), ("GET", "/api/v2/export/structure"),
-                             ("GET", "/api/v2/export/release-drift"), ("POST", "/api/v2/plans")):
-            with self.subTest(path=path):
-                r = self.call(method, path, {} if method == "POST" else None)
-                self.assertEqual(r.status, 404)
-                self.assertIn("API が無い", r.json()["error"])
 
     def test_dropped_list_file_gives_the_same_workbook(self) -> None:
         self.import_samples()
@@ -215,46 +180,42 @@ class Flow(unittest.TestCase):
         self.assertEqual(openpyxl.load_workbook(out).sheetnames, SHEETS)
 
 
-def renamed(value):
-    """本体の Excel の中の「単価」を「材料費」に替えた物（この版の呼び方）。"""
-    if isinstance(value, str):
-        return value.replace("単価", "材料費")
-    if isinstance(value, dict):
-        return {renamed(k): renamed(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return type(value)(renamed(v) for v in value)
-    return value
+DEFAULT_PTH = "python312.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\n#import site\r\n"
 
 
-class SameAsFullVersion(unittest.TestCase):
-    """出す Excel は本体の［品番から Excel］と同じ（値・色・メモ・書式・条件付き書式・固定）。
-    違いは、この版が列名とメモの「単価」を「材料費」と呼ぶ所だけ。"""
+def _zip(path: Path, files: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
 
-    def export(self, api, data: dict) -> dict:
-        r = api.handle("POST", "/api/v2/export/sheet", "", body(data))
-        self.assertEqual(r.status, 200, r.body)
-        return sheets_of(r.body)
 
-    def test_workbook_matches_the_full_version(self) -> None:
-        from bomcost import settings as full_settings
-        from bomcost.api import Api as FullApi
-        from bomcost.store import Store as FullStore
+def make_cache(cache: Path) -> None:
+    _zip(cache / "python-3.12.10-embed-amd64.zip", {
+        "python.exe": b"MZ",
+        "python312.zip": b"PK",
+        "python312._pth": DEFAULT_PTH.encode("ascii"),
+        "LICENSE.txt": b"PSF LICENSE",
+    })
+    _zip(cache / "openpyxl-3.1.5-py2.py3-none-any.whl", {
+        "openpyxl/__init__.py": b"",
+        "openpyxl-3.1.5.dist-info/LICENCE.rst": b"MIT openpyxl",
+        "openpyxl-3.1.5.dist-info/METADATA": b"Name: openpyxl",
+    })
+    _zip(cache / "et_xmlfile-2.0.0-py3-none-any.whl", {
+        "et_xmlfile/__init__.py": b"",
+        "et_xmlfile-2.0.0.dist-info/LICENCE.rst": b"MIT et_xmlfile",
+        "et_xmlfile-2.0.0.dist-info/LICENCE.python": b"PSF et_xmlfile",
+    })
 
-        use_rates(self)
-        before = full_settings.current()
-        full_settings.use(full_settings.Settings(**RATES))
-        self.addCleanup(full_settings.use, before)
-        mine, full = Api(Store(":memory:")), FullApi(FullStore(":memory:"))
-        self.addCleanup(mine.store.close)
-        self.addCleanup(full.store.close)
-        for api in (mine, full):
-            self.assertEqual(api.handle("POST", "/api/v2/bom/import", "", body({"sample": True})).status, 200)
-        products = [p["code"] for p in mine.handle("GET", "/api/v2/products").json()["products"]]
-        self.assertEqual(products, [p["code"] for p in full.handle("GET", "/api/v2/products").json()["products"]])
-        for data in ({"products": products}, {"products": products, "all_parts": True},
-                     {"products": ["品番", "PR1001-001", "NOPE-1"]}, {"products": ["NOPE-1"]}):
-            with self.subTest(data=data):
-                self.assertEqual(self.export(mine, data), renamed(self.export(full, data)))
+
+def make_app(app: Path) -> None:
+    (app / "web").mkdir(parents=True)
+    (app / "__pycache__").mkdir()
+    (app / "__init__.py").write_text("")
+    (app / "app.py").write_text("print('app')\n")
+    (app / "web" / "index.html").write_text("<!doctype html>")
+    (app / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\0")
+    (app / "stray.pyc").write_bytes(b"\0")
 
 
 class Zip(unittest.TestCase):
@@ -287,7 +248,7 @@ class Zip(unittest.TestCase):
             self.assertIn(name, names)
         self.assertFalse([n for n in names if "__pycache__" in n or n.endswith(".pyc") or "samples" in n or "/bomcost/" in n])
 
-    def test_sources_go_in_without_comments_like_the_full_version(self) -> None:
+    def test_sources_go_in_without_comments(self) -> None:
         app = self.tmp / "src" / "bomexcel"
         make_app(app)
         (app / "app.py").write_text('"""説明。"""\n# 書き手のメモ\nprint("# 文字列の中は残す")  # 行末\n', encoding="utf-8")

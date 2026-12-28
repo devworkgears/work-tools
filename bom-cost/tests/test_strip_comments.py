@@ -6,7 +6,7 @@ from pathlib import Path
 
 from strip_comments import strip, strip_css, strip_js, strip_py
 
-APP = Path(__file__).resolve().parent.parent / "bomcost"
+APP = Path(__file__).resolve().parent.parent / "excel" / "bomexcel"
 
 
 class StripJs(unittest.TestCase):
